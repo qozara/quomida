@@ -19,12 +19,12 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@qozara/cloud-sync": "^2.0.0",
-    "@qozara/cloud-sync-google": "^2.0.0",
+    "@qozara/cloud-sync": "^2.0.2",
+    "@qozara/cloud-sync-google": "^2.0.1",
     "@quomida/domain-core": "*"
   },
   "devDependencies": {
-    "typescript": "^5.6.3",
-    "vitest": "^5.0.0"
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
   }
 }
