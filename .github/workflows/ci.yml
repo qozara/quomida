@@ -1,5 +1,8 @@
 name: CI Pipeline
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [ main, master ]
@@ -45,16 +48,43 @@ jobs:
       PREBUILT_SYSTEM_CATALOG_URL: ${{ inputs.prebuilt_system_catalog_url || vars.PREBUILT_SYSTEM_CATALOG_URL || secrets.PREBUILT_SYSTEM_CATALOG_URL }}
       VITE_CATALOG_BASE_URL: ${{ inputs.vite_catalog_base_url || vars.VITE_CATALOG_BASE_URL || secrets.VITE_CATALOG_BASE_URL }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 22
+          node-version: '22'
           cache: 'npm'
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Dependency Security Audit
+        run: npm audit --audit-level=high
+
+      - name: Secret Scan (Gitleaks CLI)
+        run: |
+          GITLEAKS_VERSION="8.24.2"
+          curl -sSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" | tar -xz -C /tmp gitleaks
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            /tmp/gitleaks detect --source . --log-opts="${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}" --redact --no-banner
+          else
+            /tmp/gitleaks detect --source . --log-opts="-1" --redact --no-banner
+          fi
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+
+      - name: Static Security Scan (Semgrep)
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            uvx semgrep scan --config auto --error --baseline-commit "${{ github.event.pull_request.base.sha }}"
+          else
+            uvx semgrep scan --config auto --error --baseline-commit HEAD~1
+          fi
 
       - name: Generate System Catalog
         run: npm run build:catalog --workspace=@quomida/webapp
@@ -64,4 +94,3 @@ jobs:
 
       - name: Build monorepo packages and apps
         run: npm run build
-
