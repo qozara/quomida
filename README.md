@@ -10,7 +10,7 @@ It is part of the **Qozara** project portfolio (alongside [Quozen](https://githu
 
 All architectural decisions, product specifications, component blueprints, and persistence guides are maintained in the [`docs/`](./docs/README.md) directory:
 
-- 💾 **[Persistence, Versioning & Migrations Guide](./docs/persistence-and-migrations.md)** — **Critical Architecture**: The 3-tier versioning model, dual independent migration engines (RxDB Local vs `@qozara/gdocs-schema` Remote), automated backups, and developer playbook.
+- 💾 **[Persistence, Versioning & Migrations Guide](./docs/persistence-and-migrations.md)** — **Critical Architecture**: The 3-tier versioning model, dual independent migration engines (RxDB Local vs `@qozara/cloud-sync` Remote), automated backups, and developer playbook.
 - 🏗️ **[Architecture Blueprint](./docs/ARCHITECTURE.md)** — Monorepo packages, RxDB schemas, BYOS flow, and sequence diagrams.
 - ☁️ **[Google Drive & Sheets Connector](./docs/connectors/google-drive-sheets.md)** — Google OAuth configuration, dual spreadsheet model, dynamic mapping, and live E2E testing.
 - 🛠️ **[Developer CLI Harness](./apps/cli/README.md)** — Terminal CLI for OAuth login/logout, domain calculations, and live E2E testing.
@@ -32,7 +32,7 @@ All architectural decisions, product specifications, component blueprints, and p
 3. **Dual Migration Engines & Three-Tier Version Tracking**:
    - **Tier 1 (App Version)**: SemVer release + Git commit SHA.
    - **Tier 2 (Local DB Version)**: RxDB collection schema versioning with build-time validation (`validate-schemas.js`) and crash-proof emergency Dexie export (`DatabaseRecoveryScreen`).
-   - **Tier 3 (Cloud Store Version)**: Cloud document versioning via `@qozara/gdocs-schema`, tracked in Google Drive `appProperties` and hidden `_migrations` spreadsheet tabs.
+   - **Tier 3 (Cloud Store Version)**: Cloud document versioning via `@qozara/cloud-sync` (`SchemaEngine`), tracked in Google Drive `appProperties` and hidden `_meta` / `_migrations` spreadsheet metadata.
 4. **Dynamic Header Mapping & Non-Destructive Repair**:
    - Serializers map fields dynamically against row 1 headers (`row.headers`), making sync resilient to users reordering columns in Google Sheets.
    - If columns are missing or corrupted, background sync is automatically suspended, an automated Google Drive backup copy is created (`createBackup()`), and missing columns are appended non-destructively without erasing user data.
@@ -48,7 +48,7 @@ All architectural decisions, product specifications, component blueprints, and p
 quomida/
 ├── packages/
 │   ├── domain-core/      # Isomorphic TypeScript SDK: RxDB schemas, yield formulas, MealService & offline meal parser
-│   ├── cloud-providers/  # Unified SyncAdapter, Composite strategy, @qozara/gdocs-schema validation, Mock & Google Drive/Sheets
+│   ├── cloud-providers/  # Unified SyncAdapter, Composite strategy, @qozara/cloud-sync + @qozara/cloud-sync-google, Mock & Google Drive/Sheets
 │   ├── ai-services/      # Optional GenAI escalation adapter (LlmRecipeDecomposer) built on @qozara/ai-client
 │   └── i18n-locales/     # Centralized English & Spanish translation dictionaries
 ├── apps/
@@ -71,7 +71,7 @@ quomida/
 
 Quomida uses a Bring Your Own Storage (BYOS) architecture, allowing users to sync their local RxDB data to their personal cloud storage with total data ownership:
 
-- **[Google Drive & Sheets](./docs/connectors/google-drive-sheets.md)**: Syncs raw configuration to private Drive app data and tabular data to dual Google Sheets (`Quomida Daily Logs` and `Quomida Food Catalog`) with `@qozara/gdocs-schema` validation, dynamic header mapping, and automated safety backups.
+- **[Google Drive & Sheets](./docs/connectors/google-drive-sheets.md)**: Syncs raw configuration to private Drive app data and tabular data to dual Google Sheets (`Quomida Daily Logs` and `Quomida Food Catalog`) with `@qozara/cloud-sync-google` validation, dynamic header mapping, and automated safety backups.
 - **[Mock Sync Adapter](./docs/connectors/mock-adapter.md)**: In-memory/local storage fallback used for offline local development and zero-config evaluations.
 
 ---
