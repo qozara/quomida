@@ -40,7 +40,7 @@
     "vitest": "^5.1.2"
   },
   "overrides": {
-    "ws": "8.21.3",
+    "ws": "8.23.1",
     "ajv": "8.20.0",
     "esbuild": "^0.25.12",
     "vite": "6.4.6",
@@ -56,11 +56,11 @@
     "@vitest/mocker": "5.1.2",
     "serialize-javascript": "^7.1.3",
     "@quomida/domain-core": {
-      "ws": "8.21.3",
+      "ws": "8.23.1",
       "ajv": "8.20.0"
     },
     "@quomida/webapp": {
-      "ws": "8.21.3",
+      "ws": "8.23.1",
       "ajv": "8.20.0",
       "serialize-javascript": "^7.1.3"
     }
