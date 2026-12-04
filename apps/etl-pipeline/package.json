@@ -17,8 +17,8 @@
     "start": "npx tsx src/build-external.ts"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.1181.0",
-    "@aws-sdk/lib-storage": "^3.1181.0",
+    "@aws-sdk/client-s3": "^3.1184.0",
+    "@aws-sdk/lib-storage": "^3.1184.0",
     "@quomida/domain-core": "*",
     "better-sqlite3": "^13.2.0",
     "csv-parse": "^7.0.2",
