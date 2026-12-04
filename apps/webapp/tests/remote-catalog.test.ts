@@ -72,11 +72,16 @@ vi.mock('sqlite-wasm-http', () => {
 
 describe('RemoteCatalogService (Unified Single SQLite Architecture)', () => {
   let originalFetch: any;
+  let originalMetaItemCount: number;
 
   beforeEach(() => {
+    originalMetaItemCount = SYSTEM_CATALOG_META.itemCount;
+    if (!SYSTEM_CATALOG_META.itemCount) {
+      SYSTEM_CATALOG_META.itemCount = 965;
+    }
     mockOpenedVfs = [];
     mockClosedCount = 0;
-    mockLocalCount = SYSTEM_CATALOG_META.itemCount || 965;
+    mockLocalCount = SYSTEM_CATALOG_META.itemCount;
     mockFtsThrows = false;
     originalFetch = global.fetch;
     RemoteCatalogService.clearListeners();
@@ -89,6 +94,7 @@ describe('RemoteCatalogService (Unified Single SQLite Architecture)', () => {
   });
 
   afterEach(() => {
+    SYSTEM_CATALOG_META.itemCount = originalMetaItemCount;
     global.fetch = originalFetch;
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
