@@ -11,7 +11,7 @@
   },
   "dependencies": {
     "@qozara/google-auth": "^1.0.2",
-    "@qozara/pwa-kit": "^1.0.2",
+    "@qozara/pwa-kit": "^1.1.0",
     "@quomida/cloud-providers": "*",
     "@quomida/domain-core": "*",
     "@quomida/i18n-locales": "*",

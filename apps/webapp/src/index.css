@@ -39,12 +39,6 @@
   --qozara-success-fg: #022c22;
 }
 
-/* Ensure sync badge trigger meets WCAG / AGENTS.md 44x44px touch target over unlayered pwa-kit defaults */
-.qzs-sync-trigger {
-  min-width: 44px;
-  min-height: 44px;
-}
-
 @theme {
   --color-brand-50: #f0fdf4;
   --color-brand-100: #dcfce7;

@@ -6,6 +6,7 @@ import { render, screen, fireEvent, waitFor, cleanup, act } from '@testing-libra
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   AgentBridgeProvider,
+  AgentCommandDispatcher,
   AgentIngressBanner,
   AgentSetupWizard,
   encodeAgentUrlHash,
@@ -559,6 +560,36 @@ describe('Quomida External Agent Bridge & Unified Shell Integration', () => {
       });
       expect(onOpenMealReview).not.toHaveBeenCalled();
       expect(onOpenWeightConfirm).not.toHaveBeenCalled();
+    });
+
+    it('accepts the real UAT flattened logmeal payload with stripped underscores and omitted mealType', async () => {
+      const onOpenMealReview = vi.fn();
+      const actions = buildQuomidaAgentActions({
+        defaultDate: '2026-12-22',
+        onOpenMealReview,
+        onOpenWeightConfirm: vi.fn(),
+      });
+
+      const dispatcher = new AgentCommandDispatcher({
+        appId: 'quomida',
+        actions,
+      });
+
+      const uatPayload =
+        'qozara-cmd:v1:{"v":1,"appId":"quomida","cmdId":"a6f84b8e-7d5c-4f29-9b2a-3f7f9c3d2a98","action":"logmeal","date":"2026-12-22","items":[{"name":"Milanesas","quantity":1000,"unit":"g","calories":500,"proteing":30,"carbsg":20,"fatg":25},{"name":"Puré","quantity":500,"unit":"g","calories":350,"proteing":5,"carbsg":70,"fatg":2},{"name":"Papas fritas","quantity":500,"unit":"g","calories":400,"proteing":3,"carbsg":80,"fatg":35}]}';
+
+      const result = await dispatcher.dispatchRawInput(uatPayload, 'clipboard');
+      expect(result.status).toBe('executed');
+      expect(onOpenMealReview).toHaveBeenCalledTimes(1);
+      expect(onOpenMealReview).toHaveBeenCalledWith({
+        mealType: expect.stringMatching(/^meal_(breakfast|lunch|dinner|snack)$/),
+        date: '2026-12-22',
+        items: [
+          { name: 'Milanesas', quantity: 1000, unit: 'g', calories: 500, protein_g: 30, carbs_g: 20, fat_g: 25 },
+          { name: 'Puré', quantity: 500, unit: 'g', calories: 350, protein_g: 5, carbs_g: 70, fat_g: 2 },
+          { name: 'Papas fritas', quantity: 500, unit: 'g', calories: 400, protein_g: 3, carbs_g: 80, fat_g: 35 },
+        ],
+      });
     });
   });
 });

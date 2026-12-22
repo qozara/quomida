@@ -141,6 +141,14 @@ export const QUOMIDA_PROMPT_OPTIONS: AgentPromptOptions = {
   ],
 };
 
+export function getDefaultMealTypeByTime(now: Date = new Date()): MealType {
+  const hour = now.getHours();
+  if (hour < 11) return 'meal_breakfast';
+  if (hour < 16) return 'meal_lunch';
+  if (hour < 21) return 'meal_dinner';
+  return 'meal_snack';
+}
+
 export interface BuildQuomidaAgentActionsParams {
   defaultDate: string;
   onOpenMealReview: (payload: AgentLogMealPayload) => void;
@@ -155,14 +163,14 @@ export function buildQuomidaAgentActions({
   const safeDefaultDate = isValidIsoDate(defaultDate) ? defaultDate : getLocalIsoDate();
 
   return [
-    defineAgentAction<AgentLogMealPayload>({
+    defineAgentAction<Omit<AgentLogMealPayload, 'mealType'> & { mealType?: MealType }>({
       name: 'log_meal',
       title: 'Log Meal Items',
       description:
         'Queue one or more food items with estimated calories and macros for 1-tap confirmation in Quomida.',
       inputSchema: {
         type: 'object',
-        required: ['mealType', 'items'],
+        required: ['items'],
         additionalProperties: false,
         properties: {
           mealType: {
@@ -221,7 +229,7 @@ export function buildQuomidaAgentActions({
       },
       execute: (payload) => {
         onOpenMealReview({
-          mealType: payload.mealType,
+          mealType: payload.mealType ?? getDefaultMealTypeByTime(),
           date: isValidIsoDate(payload.date) ? payload.date : safeDefaultDate,
           items: payload.items,
         });
