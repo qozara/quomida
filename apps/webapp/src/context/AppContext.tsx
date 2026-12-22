@@ -110,6 +110,7 @@ interface AppContextType {
   activeProvider: CloudSyncProvider | null;
   isOnline: boolean;
   lastSyncedTime: string | null;
+  lastSyncedAtMs?: number | null;
   itemCounts: { logs: number; customFoods: number };
   forceSync: () => Promise<void>;
   reconnectProvider: () => Promise<void>;
@@ -251,6 +252,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [weightLogs, setWeightLogs] = useState<WeightLog[]>([]);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('idle');
   const [lastSyncedTime, setLastSyncedTime] = useState<string | null>(new Date().toLocaleTimeString());
+  const [lastSyncedAtMs, setLastSyncedAtMs] = useState<number | null>(null);
+  const parseSyncTimestampMs = (raw: string | null | undefined, fallbackMs: number | null): number | null => {
+    if (!raw) return fallbackMs;
+    const parsed = Date.parse(raw);
+    return Number.isNaN(parsed) ? fallbackMs : parsed;
+  };
   const [itemCounts, setItemCounts] = useState<{ logs: number; customFoods: number }>({ logs: 0, customFoods: 0 });
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isCatalogOpen, setIsCatalogOpen] = useState(false);
@@ -358,11 +365,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return;
     }
     setSyncStatus(activeProvider.getStatus());
-    setLastSyncedTime(activeProvider.getLastSyncedTime());
+    const initialSynced = activeProvider.getLastSyncedTime();
+    setLastSyncedTime(initialSynced);
+    setLastSyncedAtMs(parseSyncTimestampMs(initialSynced, null));
     const unsubStatus = activeProvider.onStatusChange
       ? activeProvider.onStatusChange((newStatus) => {
           setSyncStatus(newStatus);
-          setLastSyncedTime(activeProvider.getLastSyncedTime());
+          const nextSynced = activeProvider.getLastSyncedTime();
+          setLastSyncedTime(nextSynced);
+          setLastSyncedAtMs((prev) => parseSyncTimestampMs(nextSynced, prev));
         })
       : undefined;
     const unsubCreds = activeProvider.onCredentialsChange
@@ -479,7 +490,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   if (updated.theme) setThemeState(updated.theme as any);
                 } finally {
                   setSyncStatus(newAdapter.getStatus());
-                  setLastSyncedTime(newAdapter.getLastSyncedTime() || new Date().toLocaleTimeString());
+                  const rawSynced = newAdapter.getLastSyncedTime();
+                  setLastSyncedTime(rawSynced || new Date().toLocaleTimeString());
+                  setLastSyncedAtMs(parseSyncTimestampMs(rawSynced, Date.now()));
                 }
               }, syncLock, pendingSyncRef).catch(console.error);
             }
@@ -628,7 +641,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       } finally {
         setSyncStatus(activeProvider.getStatus());
-        setLastSyncedTime(activeProvider.getLastSyncedTime() || new Date().toLocaleTimeString());
+        const rawSynced = activeProvider.getLastSyncedTime();
+        setLastSyncedTime(rawSynced || new Date().toLocaleTimeString());
+        setLastSyncedAtMs(parseSyncTimestampMs(rawSynced, Date.now()));
       }
     }, syncLock, pendingSyncRef);
   }, [activeProvider, isOnline, db, dbService, selectedDate]);
@@ -810,7 +825,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       await activeProvider.reauthenticate();
     }
     setSyncStatus(activeProvider.getStatus());
-    setLastSyncedTime(activeProvider.getLastSyncedTime() || new Date().toLocaleTimeString());
+    const rawSynced = activeProvider.getLastSyncedTime();
+    setLastSyncedTime(rawSynced || new Date().toLocaleTimeString());
+    setLastSyncedAtMs(parseSyncTimestampMs(rawSynced, Date.now()));
     forceSync().catch(console.error);
   };
 
@@ -818,14 +835,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!activeProvider || !activeProvider.repair) return;
     await activeProvider.repair();
     setSyncStatus(activeProvider.getStatus());
-    setLastSyncedTime(activeProvider.getLastSyncedTime() || new Date().toLocaleTimeString());
+    const rawSynced = activeProvider.getLastSyncedTime();
+    setLastSyncedTime(rawSynced || new Date().toLocaleTimeString());
+    setLastSyncedAtMs(parseSyncTimestampMs(rawSynced, Date.now()));
   };
 
   const migrateSync = async () => {
     if (!activeProvider || !activeProvider.migrate) return;
     await activeProvider.migrate();
     setSyncStatus(activeProvider.getStatus());
-    setLastSyncedTime(activeProvider.getLastSyncedTime() || new Date().toLocaleTimeString());
+    const rawSynced = activeProvider.getLastSyncedTime();
+    setLastSyncedTime(rawSynced || new Date().toLocaleTimeString());
+    setLastSyncedAtMs(parseSyncTimestampMs(rawSynced, Date.now()));
   };
 
   const disconnectProvider = async () => {
@@ -835,6 +856,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     dbService.setCloudSyncProvider(undefined);
     setActiveAdapter(null);
     setSyncStatus('disconnected');
+    setLastSyncedAtMs(null);
     
     // Clear cloud tokens locally without bumping updatedAt or triggering remote push
     if (userSettings) {
@@ -866,7 +888,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     dbService.setCloudSyncProvider(adapter);
     setActiveAdapter(adapter);
     setSyncStatus(adapter.getStatus());
-    setLastSyncedTime(adapter.getLastSyncedTime() || new Date().toLocaleTimeString());
+    const rawSynced = adapter.getLastSyncedTime();
+    setLastSyncedTime(rawSynced || new Date().toLocaleTimeString());
+    setLastSyncedAtMs(parseSyncTimestampMs(rawSynced, Date.now()));
 
     // Immediately trigger initial bidirectional sync to pull existing cloud data
     if (db && isOnline) {
@@ -883,7 +907,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (updated.theme) setThemeState(updated.theme as any);
         } finally {
           setSyncStatus(adapter.getStatus());
-          setLastSyncedTime(adapter.getLastSyncedTime() || new Date().toLocaleTimeString());
+          const rawAfterSync = adapter.getLastSyncedTime();
+          setLastSyncedTime(rawAfterSync || new Date().toLocaleTimeString());
+          setLastSyncedAtMs(parseSyncTimestampMs(rawAfterSync, Date.now()));
         }
       }, syncLock, pendingSyncRef).catch(console.error);
     }
@@ -1120,6 +1146,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         activeProvider,
         isOnline,
         lastSyncedTime,
+        lastSyncedAtMs,
         itemCounts,
         forceSync,
         reconnectProvider,

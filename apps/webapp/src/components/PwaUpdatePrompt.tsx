@@ -1,6 +1,6 @@
 import React from 'react';
 import { RefreshCw, X } from 'lucide-react';
-import { PwaUpdateBanner } from '@qozara/pwa-update';
+import { PwaUpdateBanner } from '@qozara/pwa-kit/update';
 import { useApp } from '../context/AppContext.js';
 import { ensurePwaUpdateConfigured } from '../hooks/usePwaUpdate.js';
 

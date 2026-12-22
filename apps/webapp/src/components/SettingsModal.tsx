@@ -30,7 +30,9 @@ import {
   User
 } from 'lucide-react';
 import { useCatalogDownload } from '../hooks/useCatalogDownload.js';
-import { VersionCheckControl } from '@qozara/pwa-update';
+import { AGENT_BRIDGE_LOCALES, AgentSetupWizard } from '@qozara/pwa-kit/agent-bridge';
+import { SettingsSection } from '@qozara/pwa-kit/shell';
+import { VersionCheckControl } from '@qozara/pwa-kit/update';
 import { usePwaUpdate } from '../hooks/usePwaUpdate.js';
 import { SYSTEM_CATALOG_META } from '../services/RemoteCatalogService.js';
 import { AiKeyEncryptionService, isGenAiEnabled, normalizeProviderPreference } from '@quomida/ai-services';
@@ -1155,6 +1157,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onBack, onClose })
               </div>
             </div>
           </div>
+
+          {/* External AI Agents & Shortcuts (@qozara/pwa-kit/agent-bridge) */}
+          <SettingsSection
+            collapsible
+            defaultOpen={false}
+            title={locale === 'es' ? 'Agentes IA y Atajos' : 'External AI Agents & Shortcuts'}
+            icon={<Sparkles className="w-4 h-4 text-emerald-500" />}
+            testId="agent-bridge-section"
+          >
+            <AgentSetupWizard
+              labels={AGENT_BRIDGE_LOCALES[locale === 'es' ? 'es' : 'en']}
+              showDiagnostics={true}
+              onSampleTriggered={() => setIsSettingsOpen(false)}
+            />
+          </SettingsSection>
 
           {/* SEGMENT 5: About & Legal */}
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800/80 bg-white dark:bg-slate-900/60 overflow-hidden shadow-sm transition-all">

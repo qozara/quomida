@@ -1,6 +1,49 @@
 @import "tailwindcss";
+@import "@qozara/pwa-kit/styles.css";
 
 @custom-variant dark (&:where(.dark, .dark *));
+
+/* Quomida — Slate + Emerald brand token mapping */
+:root {
+  --qozara-bg: #f8fafc;
+  --qozara-surface: #ffffff;
+  --qozara-surface-elevated: #f1f5f9;
+  --qozara-fg: #0f172a;
+  --qozara-muted: #475569;
+  --qozara-border: #cbd5e1;
+  --qozara-accent: #047857;
+  --qozara-accent-fg: #ffffff;
+  --qozara-danger: #b91c1c;
+  --qozara-danger-fg: #ffffff;
+  --qozara-warning: #b45309;
+  --qozara-warning-fg: #ffffff;
+  --qozara-success: #047857;
+  --qozara-success-fg: #ffffff;
+  --qozara-radius: 0.75rem;
+}
+
+.dark {
+  --qozara-bg: #020617;
+  --qozara-surface: #0f172a;
+  --qozara-surface-elevated: #1e293b;
+  --qozara-fg: #f8fafc;
+  --qozara-muted: #94a3b8;
+  --qozara-border: #334155;
+  --qozara-accent: #10b981;
+  --qozara-accent-fg: #022c22;
+  --qozara-danger: #f87171;
+  --qozara-danger-fg: #450a0a;
+  --qozara-warning: #fbbf24;
+  --qozara-warning-fg: #451a03;
+  --qozara-success: #34d399;
+  --qozara-success-fg: #022c22;
+}
+
+/* Ensure sync badge trigger meets WCAG / AGENTS.md 44x44px touch target over unlayered pwa-kit defaults */
+.qzs-sync-trigger {
+  min-width: 44px;
+  min-height: 44px;
+}
 
 @theme {
   --color-brand-50: #f0fdf4;
