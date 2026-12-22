@@ -551,5 +551,28 @@
     "cancel": "Cancelar",
     "confirm": "Confirmar",
     "delete": "Eliminar"
+  },
+  "agentBridge": {
+    "pasteShort": "IA",
+    "reviewMealTitle": "Revisar Comida IA",
+    "mealLabel": "Comida",
+    "dateLabel": "Fecha",
+    "breakfast": "Desayuno",
+    "lunch": "Almuerzo",
+    "dinner": "Cena",
+    "snack": "Merienda",
+    "totalLabel": "Total",
+    "cancel": "Cancelar",
+    "saving": "Guardando…",
+    "logMeal": "Registrar Comida",
+    "removeItem": "Eliminar {{name}}",
+    "mealSaveError": "Error al registrar los alimentos.",
+    "confirmWeightTitle": "Confirmar Peso",
+    "weightKgLabel": "Peso (kg)",
+    "noteOptionalLabel": "Nota (opcional)",
+    "saveWeight": "Guardar Peso",
+    "weightSaveError": "Error al registrar el peso.",
+    "invalidDateError": "Ingresa una fecha válida (AAAA-MM-DD).",
+    "close": "Cerrar"
   }
 }

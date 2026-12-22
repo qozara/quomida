@@ -1,8 +1,25 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { GoogleOAuthProvider } from '@react-oauth/google';
 import { GoogleAuthSessionProvider } from '@qozara/google-auth/react';
+import {
+  AGENT_BRIDGE_LOCALES,
+  AgentBridgeProvider,
+  AgentIngressBanner,
+} from '@qozara/pwa-kit/agent-bridge';
+import { PwaErrorBoundary } from '@qozara/pwa-kit/shell';
 import { AppProvider, useApp } from './context/AppContext.js';
 import { DialogProvider } from './context/DialogContext.js';
+import {
+  buildQuomidaAgentActions,
+  getLocalIsoDate,
+  isValidIsoDate,
+  persistAgentMeal,
+  QUOMIDA_PROMPT_OPTIONS,
+  type AgentLogMealPayload,
+  type AgentLogWeightPayload,
+} from './agent/quomidaAgentActions.js';
+import { AgentMealReviewModal } from './components/AgentMealReviewModal.js';
+import { AgentWeightConfirmModal } from './components/AgentWeightConfirmModal.js';
 import { DashboardDateBar } from './components/DashboardDateBar.js';
 import { MacroRings } from './components/MacroRings.js';
 import { MealSection } from './components/MealSection.js';
@@ -25,6 +42,12 @@ import { Cloud, X, Target, BarChart3, FolderHeart } from 'lucide-react';
 export const DashboardContent: React.FC = () => {
   const {
     t,
+    locale,
+    db,
+    dbService,
+    selectedDate,
+    forceSync,
+    logWeight,
     isSettingsOpen,
     setIsSettingsOpen,
     isCatalogOpen,
@@ -43,6 +66,47 @@ export const DashboardContent: React.FC = () => {
     userSettings
   } = useApp();
   const [selectedIngredient, setSelectedIngredient] = useState<FoodItem | BaseIngredient | null>(null);
+  const [pendingAgentMeal, setPendingAgentMeal] = useState<AgentLogMealPayload | null>(null);
+  const [pendingAgentWeight, setPendingAgentWeight] = useState<AgentLogWeightPayload | null>(null);
+
+  const agentActions = useMemo(
+    () =>
+      buildQuomidaAgentActions({
+        defaultDate: isValidIsoDate(selectedDate) ? selectedDate : getLocalIsoDate(),
+        onOpenMealReview: (payload) => setPendingAgentMeal(payload),
+        onOpenWeightConfirm: (payload) => setPendingAgentWeight(payload),
+      }),
+    [selectedDate],
+  );
+
+  const handleConfirmAgentMeal = async (payload: AgentLogMealPayload, sessionId: string) => {
+    await persistAgentMeal(payload, sessionId, {
+      logFood: (input) => dbService.logFood(input),
+      runAdaptiveCalibrationIfNeeded: (date, force) =>
+        dbService.runAdaptiveCalibrationIfNeeded(date, force),
+      forceSync,
+    });
+  };
+
+  const handleConfirmAgentWeight = async (payload: AgentLogWeightPayload) => {
+    const targetDate = isValidIsoDate(payload.date)
+      ? payload.date
+      : isValidIsoDate(selectedDate)
+        ? selectedDate
+        : getLocalIsoDate();
+    await logWeight(
+      targetDate,
+      payload.weightKg,
+      typeof payload.note === 'string' ? payload.note.slice(0, 250) : undefined,
+    );
+  };
+
+  const appUrl =
+    (import.meta.env.VITE_APP_URL as string | undefined)?.trim() || 'https://app.quomida.qozara.org';
+  const iosShortcutUrl =
+    (import.meta.env.VITE_QUOMIDA_IOS_SHORTCUT_URL as string | undefined)?.trim() || undefined;
+  const agentLocale = locale === 'es' ? 'es' : 'en';
+  const agentModalLabels = (t as any).agentBridge;
 
   const [targetMealType, setTargetMealType] = useState<MealType>('meal_lunch');
   const [isAddFoodModalOpen, setIsAddFoodModalOpen] = useState(false);
@@ -187,8 +251,20 @@ export const DashboardContent: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 pb-28">
-      {/* Sticky Header Navigation */}
+    <AgentBridgeProvider
+      appId="quomida"
+      appName="Quomida"
+      appUrl={appUrl}
+      isReady={Boolean(db)}
+      iosShortcutUrl={iosShortcutUrl}
+      actions={agentActions}
+      promptOptions={QUOMIDA_PROMPT_OPTIONS}
+      enableDiagnostics={true}
+      labels={AGENT_BRIDGE_LOCALES[agentLocale]}
+    >
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 pb-28">
+        <AgentIngressBanner />
+        {/* Sticky Header Navigation */}
       {activeTab === 'diary' ? (
         <DashboardDateBar />
       ) : (
@@ -326,7 +402,20 @@ export const DashboardContent: React.FC = () => {
         onClose={() => setIsStorageSettingsOpen(false)}
       />
       <SchemaRemediationModal />
+      <AgentMealReviewModal
+        payload={pendingAgentMeal}
+        onClose={() => setPendingAgentMeal(null)}
+        onConfirm={handleConfirmAgentMeal}
+        labels={agentModalLabels}
+      />
+      <AgentWeightConfirmModal
+        payload={pendingAgentWeight}
+        onClose={() => setPendingAgentWeight(null)}
+        onConfirm={handleConfirmAgentWeight}
+        labels={agentModalLabels}
+      />
     </div>
+    </AgentBridgeProvider>
   );
 };
 
@@ -334,15 +423,17 @@ export const App: React.FC = () => {
   const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID || 'dummy_client_id';
 
   return (
-    <GoogleOAuthProvider clientId={googleClientId}>
-      <GoogleAuthSessionProvider>
-        <AppProvider>
-          <DialogProvider>
-            <DashboardContent />
-          </DialogProvider>
-        </AppProvider>
-      </GoogleAuthSessionProvider>
-    </GoogleOAuthProvider>
+    <PwaErrorBoundary>
+      <GoogleOAuthProvider clientId={googleClientId}>
+        <GoogleAuthSessionProvider>
+          <AppProvider>
+            <DialogProvider>
+              <DashboardContent />
+            </DialogProvider>
+          </AppProvider>
+        </GoogleAuthSessionProvider>
+      </GoogleOAuthProvider>
+    </PwaErrorBoundary>
   );
 };
 
