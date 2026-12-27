@@ -282,6 +282,7 @@ describe('PWA Service Worker Update Lifecycle (Prompt, Visibility Resume & Setti
       };
 
       const mockRegistration: any = {
+        active: { state: 'activated' },
         waiting: mockWaitingWorker,
         installing: null,
         update: vi.fn()
@@ -289,6 +290,7 @@ describe('PWA Service Worker Update Lifecycle (Prompt, Visibility Resume & Setti
 
       let controllerChangeHandler: (() => void) | null = null;
       const mockServiceWorkerContainer = {
+        controller: { state: 'activated' },
         addEventListener: vi.fn((event: string, handler: any) => {
           if (event === 'controllerchange') {
             controllerChangeHandler = handler;

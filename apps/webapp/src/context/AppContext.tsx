@@ -835,20 +835,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const repairSync = async () => {
     if (!activeProvider || !activeProvider.repair) return;
-    await activeProvider.repair();
-    setSyncStatus(activeProvider.getStatus());
-    const rawSynced = activeProvider.getLastSyncedTime();
-    setLastSyncedTime(rawSynced || new Date().toLocaleTimeString());
-    setLastSyncedAtMs(parseSyncTimestampMs(rawSynced, Date.now()));
+    let ran = false;
+    await runWithSyncLock(async () => {
+      ran = true;
+      await activeProvider.repair!();
+      setSyncStatus(activeProvider.getStatus());
+      const rawSynced = activeProvider.getLastSyncedTime();
+      setLastSyncedTime(rawSynced || new Date().toLocaleTimeString());
+      setLastSyncedAtMs(parseSyncTimestampMs(rawSynced, Date.now()));
+    }, syncLock, pendingSyncRef);
+    if (!ran && activeProvider.getStatus() !== 'idle' && activeProvider.getStatus() !== 'synced') {
+      throw new Error(
+        locale === 'es'
+          ? 'Hay una sincronización en curso. Esperá un momento y volvé a intentar.'
+          : 'Sync is currently in progress. Please wait a moment and try again.'
+      );
+    }
   };
 
   const migrateSync = async () => {
     if (!activeProvider || !activeProvider.migrate) return;
-    await activeProvider.migrate();
-    setSyncStatus(activeProvider.getStatus());
-    const rawSynced = activeProvider.getLastSyncedTime();
-    setLastSyncedTime(rawSynced || new Date().toLocaleTimeString());
-    setLastSyncedAtMs(parseSyncTimestampMs(rawSynced, Date.now()));
+    let ran = false;
+    await runWithSyncLock(async () => {
+      ran = true;
+      await activeProvider.migrate!();
+      setSyncStatus(activeProvider.getStatus());
+      const rawSynced = activeProvider.getLastSyncedTime();
+      setLastSyncedTime(rawSynced || new Date().toLocaleTimeString());
+      setLastSyncedAtMs(parseSyncTimestampMs(rawSynced, Date.now()));
+    }, syncLock, pendingSyncRef);
+    if (!ran && activeProvider.getStatus() !== 'idle' && activeProvider.getStatus() !== 'synced') {
+      throw new Error(
+        locale === 'es'
+          ? 'Hay una sincronización en curso. Esperá un momento y volvé a intentar.'
+          : 'Sync is currently in progress. Please wait a moment and try again.'
+      );
+    }
   };
 
   const disconnectProvider = async () => {
