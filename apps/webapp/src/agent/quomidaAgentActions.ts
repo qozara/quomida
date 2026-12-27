@@ -3,22 +3,43 @@ import {
   type AgentActionDescriptor,
   type AgentPromptOptions,
 } from '@qozara/pwa-kit/agent-bridge';
-import type { DailyLog, MealType, UserSettings } from '@quomida/domain-core';
+import {
+  BatchMealResolver,
+  type BaseIngredient,
+  type ICatalogProvider,
+  type MealType,
+  type Portion,
+  type Recipe,
+  type RecipeFoodItem,
+  type ResolvedBatchMeal,
+} from '@quomida/domain-core';
 
-export interface AgentMealItemDraft {
-  name: string;
+export interface AgentLogMealItemQuery {
+  foodQuery: string;
+  searchAlias?: string;
   quantity?: number;
   unit?: string;
-  calories: number;
-  protein_g?: number;
-  carbs_g?: number;
-  fat_g?: number;
 }
 
 export interface AgentLogMealPayload {
-  mealType: MealType;
+  mealType?: MealType;
   date?: string;
-  items: AgentMealItemDraft[];
+  compositeDishName?: string;
+  items: AgentLogMealItemQuery[];
+}
+
+export interface AgentCustomFoodPortion {
+  name: string;
+  equivalent_weight_g: number;
+}
+
+export interface AgentCreateCustomFoodPayload {
+  name: string;
+  calories_100g: number;
+  protein_100g: number;
+  carbs_100g: number;
+  fats_100g: number;
+  portions?: AgentCustomFoodPortion[];
 }
 
 export interface AgentLogWeightPayload {
@@ -55,89 +76,134 @@ export function isValidIsoDate(value: unknown): value is string {
   );
 }
 
-function clampNonNegativeFinite(value: unknown, fallback = 0): number {
+function clampFinite(value: unknown, min: number, max: number, fallback = min): number {
   const num = Number(value);
-  return Number.isFinite(num) && num >= 0 ? num : fallback;
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, num));
 }
 
-function slugifyFoodName(name: string): string {
-  const slug = name
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, 40);
-  return slug || 'item';
-}
-
-export interface PersistAgentMealDeps {
-  logFood: (
-    logInput: Omit<DailyLog, 'id' | 'timestamp'> & { id?: string; timestamp?: string },
-  ) => Promise<string>;
-  runAdaptiveCalibrationIfNeeded: (
-    targetDate: string,
-    force?: boolean,
-  ) => Promise<UserSettings | null | undefined>;
-  onSettingsUpdated?: (settings: UserSettings) => void;
-  forceSync: () => Promise<void>;
+export interface ResolveAgentMealBatchDeps {
+  customIngredients: BaseIngredient[];
+  customRecipes?: RecipeFoodItem[];
+  customPortions?: Portion[];
+  existingRecipes?: Recipe[];
+  catalogProvider?: ICatalogProvider;
+  locale?: string;
+  batchResolver?: BatchMealResolver;
+  currentHour?: number;
 }
 
 /**
- * Persists confirmed agent meal items directly into `daily_logs` without polluting
- * `base_ingredients` with arbitrary per-100g densities. Uses deterministic upsert IDs
- * per `(sessionId, index)` so retries after partial failures never duplicate entries.
+ * Resolves an external agent's `log_meal` food queries strictly against Quomida's
+ * local food catalog (custom recipes, custom ingredients, and SQLite catalog) via
+ * `BatchMealResolver`. Never accepts or confabulates raw LLM macros.
+ *
+ * If an item's primary `foodQuery` is unmatched and a distinct `searchAlias` is
+ * provided, retries that item once with `searchAlias`. Always defaults the review
+ * modal to `'batch'` mode so users don't accidentally pollute custom recipes.
  */
-export async function persistAgentMeal(
+export async function resolveAgentMealBatch(
   payload: AgentLogMealPayload,
-  sessionId: string,
-  deps: PersistAgentMealDeps,
-): Promise<string> {
-  const targetDate = isValidIsoDate(payload.date) ? payload.date : getLocalIsoDate();
-  const safeSession = sessionId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || 'session';
+  deps: ResolveAgentMealBatchDeps,
+): Promise<ResolvedBatchMeal> {
+  const resolver = deps.batchResolver ?? new BatchMealResolver();
+  const mealType = payload.mealType ?? getDefaultMealTypeByTime();
+  const rawInput = payload.items
+    .map((it) => `${it.quantity ?? 1} ${it.unit ?? 'g'} ${it.foodQuery}`.trim())
+    .join(', ');
 
-  for (let index = 0; index < payload.items.length; index++) {
-    const item = payload.items[index];
-    const safeQuantity = Math.max(0.01, clampNonNegativeFinite(item.quantity, 1));
-    const unit = typeof item.unit === 'string' && item.unit.trim() ? item.unit.trim() : 'serving';
-    const portionName = `${safeQuantity} ${unit}`;
-    const logId = `agent_${safeSession}_${index}`.slice(0, 100);
-    const refId = `ai_agent_${targetDate}_${slugifyFoodName(item.name)}`;
+  const resolved = await resolver.resolveBatch({
+    rawInput,
+    rawItems: payload.items.map((it) => ({
+      foodQuery: it.foodQuery.trim(),
+      quantity: clampFinite(it.quantity, 0.01, 10000, 1),
+      unit: typeof it.unit === 'string' && it.unit.trim() ? it.unit.trim() : 'g',
+      mealType,
+    })),
+    customIngredients: deps.customIngredients,
+    customRecipes: deps.customRecipes,
+    customPortions: deps.customPortions,
+    catalogProvider: deps.catalogProvider,
+    currentHour: deps.currentHour,
+    detectedMealType: mealType,
+    compositeDishName: payload.compositeDishName?.trim() || undefined,
+    existingRecipes: deps.existingRecipes,
+    isCompositeDish: false,
+    locale: deps.locale,
+  });
 
-    await deps.logFood({
-      id: logId,
-      date: targetDate,
-      meal_type: payload.mealType,
-      food_reference_id: refId,
-      food_name: item.name.trim() || 'AI Food Item',
-      quantity: safeQuantity,
-      portion_name: portionName,
-      macros: {
-        calories: Math.round(clampNonNegativeFinite(item.calories, 0)),
-        protein: Math.round(clampNonNegativeFinite(item.protein_g, 0) * 10) / 10,
-        carbs: Math.round(clampNonNegativeFinite(item.carbs_g, 0) * 10) / 10,
-        fats: Math.round(clampNonNegativeFinite(item.fat_g, 0) * 10) / 10,
-      },
-    });
-  }
+  // Retry unmatched items using optional canonical searchAlias (e.g. English/unaccented base name)
+  let recoveredByAlias = false;
+  const items = await Promise.all(
+    resolved.items.map(async (item, index) => {
+      const source = payload.items[index];
+      const alias = typeof source?.searchAlias === 'string' ? source.searchAlias.trim() : '';
+      if (!item.unmatched || !alias || alias.toLowerCase() === item.rawQuery.toLowerCase()) {
+        return item;
+      }
+      const aliasBatch = await resolver.resolveBatch({
+        rawInput: alias,
+        rawItems: [
+          {
+            foodQuery: alias,
+            quantity: clampFinite(source.quantity, 0.01, 10000, 1),
+            unit: typeof source.unit === 'string' && source.unit.trim() ? source.unit.trim() : 'g',
+            mealType,
+          },
+        ],
+        customIngredients: deps.customIngredients,
+        customRecipes: deps.customRecipes,
+        customPortions: deps.customPortions,
+        catalogProvider: deps.catalogProvider,
+        currentHour: deps.currentHour,
+        detectedMealType: mealType,
+        existingRecipes: deps.existingRecipes,
+        isCompositeDish: false,
+        locale: deps.locale,
+      });
+      const aliasMatch = aliasBatch.items[0];
+      if (aliasMatch && !aliasMatch.unmatched && aliasMatch.food) {
+        recoveredByAlias = true;
+        return {
+          ...aliasMatch,
+          id: item.id,
+          rawQuery: item.rawQuery,
+        };
+      }
+      return item;
+    }),
+  );
 
-  try {
-    const updatedSettings = await deps.runAdaptiveCalibrationIfNeeded(targetDate, true);
-    if (updatedSettings && deps.onSettingsUpdated) {
-      deps.onSettingsUpdated(updatedSettings);
-    }
-  } catch (err) {
-    console.warn('[AgentBridge] Adaptive recalculation notice after persistAgentMeal:', err);
-  }
+  const totalMacros = items.reduce(
+    (acc, it) =>
+      it.unmatched
+        ? acc
+        : {
+            calories: Math.round((acc.calories + it.macros.calories) * 10) / 10,
+            protein: Math.round((acc.protein + it.macros.protein) * 10) / 10,
+            carbs: Math.round((acc.carbs + it.macros.carbs) * 10) / 10,
+            fats: Math.round((acc.fats + it.macros.fats) * 10) / 10,
+          },
+    { calories: 0, protein: 0, carbs: 0, fats: 0 },
+  );
 
-  deps.forceSync().catch(console.error);
-  return targetDate;
+  return {
+    ...resolved,
+    ...(recoveredByAlias ? { synthesizedRecipe: undefined } : {}),
+    detectedMealType: mealType,
+    items,
+    totalMacros,
+    defaultLoggingMode: 'batch',
+  };
 }
 
 export const QUOMIDA_PROMPT_OPTIONS: AgentPromptOptions = {
   domainRules: [
-    'Use mealType from: meal_breakfast, meal_lunch, meal_dinner, meal_snack.',
-    'Estimate realistic kcal and grams (protein_g, carbs_g, fat_g) per item when the user does not provide exact numbers.',
-    'Use YYYY-MM-DD for optional date when a relative day ("today", "yesterday") is mentioned.',
+    'For "log_meal", NEVER estimate or output calories, protein, carbs, or fat. Quomida resolves exact nutrition strictly from its local verified food catalog.',
+    'For each item in "log_meal", output a clean singular/base "foodQuery" (in the user language), realistic "quantity" and "unit" (e.g. "g", "ml", "unit", "cup", "slice", "portion"), and an optional unaccented/English "searchAlias" when helpful for matching USDA/regional catalogs.',
+    'Use "create_custom_food" ONLY when the user explicitly asks to create/add a new food to their Quomida catalog (for example, from a nutrition facts label photo). Always supply per-100g nutrition values.',
+    'Optional "mealType" must be one of: meal_breakfast, meal_lunch, meal_dinner, meal_snack.',
+    'Use YYYY-MM-DD for optional "date" when a relative day ("today", "yesterday") is mentioned.',
   ],
 };
 
@@ -151,23 +217,25 @@ export function getDefaultMealTypeByTime(now: Date = new Date()): MealType {
 
 export interface BuildQuomidaAgentActionsParams {
   defaultDate: string;
-  onOpenMealReview: (payload: AgentLogMealPayload) => void;
+  onOpenMealReview: (payload: AgentLogMealPayload) => void | Promise<void>;
+  onOpenCreateCustomFood: (payload: AgentCreateCustomFoodPayload) => void;
   onOpenWeightConfirm: (payload: AgentLogWeightPayload) => void;
 }
 
 export function buildQuomidaAgentActions({
   defaultDate,
   onOpenMealReview,
+  onOpenCreateCustomFood,
   onOpenWeightConfirm,
 }: BuildQuomidaAgentActionsParams): AgentActionDescriptor[] {
   const safeDefaultDate = isValidIsoDate(defaultDate) ? defaultDate : getLocalIsoDate();
 
   return [
-    defineAgentAction<Omit<AgentLogMealPayload, 'mealType'> & { mealType?: MealType }>({
+    defineAgentAction<AgentLogMealPayload>({
       name: 'log_meal',
-      title: 'Log Meal Items',
+      title: 'Log Meal Items (Catalog-Grounded)',
       description:
-        'Queue one or more food items with estimated calories and macros for 1-tap confirmation in Quomida.',
+        'Send parsed food queries, quantities, and units to Quomida. Quomida resolves every item strictly against its local verified food catalog and opens the review sheet before saving.',
       inputSchema: {
         type: 'object',
         required: ['items'],
@@ -182,22 +250,28 @@ export function buildQuomidaAgentActions({
             maxLength: 10,
             description: 'Optional ISO date YYYY-MM-DD',
           },
+          compositeDishName: {
+            type: 'string',
+            maxLength: 100,
+            description: 'Optional name of the overall dish if multiple items compose one plate',
+          },
           items: {
             type: 'array',
             minItems: 1,
             maxItems: 20,
             items: {
               type: 'object',
-              required: ['name', 'calories'],
+              required: ['foodQuery'],
               additionalProperties: false,
               properties: {
-                name: { type: 'string', minLength: 1, maxLength: 200 },
+                foodQuery: { type: 'string', minLength: 1, maxLength: 200 },
+                searchAlias: {
+                  type: 'string',
+                  maxLength: 200,
+                  description: 'Optional canonical English or unaccented search term for catalog fallback',
+                },
                 quantity: { type: 'number', minimum: 0.01, maximum: 10000 },
                 unit: { type: 'string', maxLength: 40 },
-                calories: { type: 'number', minimum: 0, maximum: 20000 },
-                protein_g: { type: 'number', minimum: 0, maximum: 2000 },
-                carbs_g: { type: 'number', minimum: 0, maximum: 2000 },
-                fat_g: { type: 'number', minimum: 0, maximum: 2000 },
               },
             },
           },
@@ -208,30 +282,104 @@ export function buildQuomidaAgentActions({
         date: safeDefaultDate,
         items: [
           {
-            name: 'Grilled chicken breast',
+            foodQuery: 'pechuga de pollo',
+            searchAlias: 'chicken breast',
             quantity: 150,
             unit: 'g',
-            calories: 248,
-            protein_g: 46,
-            carbs_g: 0,
-            fat_g: 5,
           },
           {
-            name: 'Steamed jasmine rice',
+            foodQuery: 'arroz blanco cocido',
+            searchAlias: 'white rice cooked',
             quantity: 1,
             unit: 'cup',
-            calories: 205,
-            protein_g: 4,
-            carbs_g: 45,
-            fat_g: 0.4,
           },
         ],
       },
-      execute: (payload) => {
-        onOpenMealReview({
+      execute: async (payload) => {
+        await onOpenMealReview({
           mealType: payload.mealType ?? getDefaultMealTypeByTime(),
           date: isValidIsoDate(payload.date) ? payload.date : safeDefaultDate,
-          items: payload.items,
+          compositeDishName:
+            typeof payload.compositeDishName === 'string' && payload.compositeDishName.trim()
+              ? payload.compositeDishName.trim().slice(0, 100)
+              : undefined,
+          items: payload.items.map((item) => ({
+            foodQuery: item.foodQuery.trim(),
+            searchAlias:
+              typeof item.searchAlias === 'string' && item.searchAlias.trim()
+                ? item.searchAlias.trim()
+                : undefined,
+            quantity: clampFinite(item.quantity, 0.01, 10000, 1),
+            unit: typeof item.unit === 'string' && item.unit.trim() ? item.unit.trim() : 'g',
+          })),
+        });
+      },
+    }),
+    defineAgentAction<AgentCreateCustomFoodPayload>({
+      name: 'create_custom_food',
+      title: 'Create Custom Catalog Food',
+      description:
+        'Open Quomida Ingredient Builder pre-filled with per-100g nutrition values (e.g. from a nutrition facts label) for explicit user review before adding to My Foods.',
+      inputSchema: {
+        type: 'object',
+        required: ['name', 'calories_100g', 'protein_100g', 'carbs_100g', 'fats_100g'],
+        additionalProperties: false,
+        properties: {
+          name: { type: 'string', minLength: 1, maxLength: 200 },
+          calories_100g: { type: 'number', minimum: 0, maximum: 900 },
+          protein_100g: { type: 'number', minimum: 0, maximum: 100 },
+          carbs_100g: { type: 'number', minimum: 0, maximum: 100 },
+          fats_100g: { type: 'number', minimum: 0, maximum: 100 },
+          portions: {
+            type: 'array',
+            maxItems: 10,
+            items: {
+              type: 'object',
+              required: ['name', 'equivalent_weight_g'],
+              additionalProperties: false,
+              properties: {
+                name: { type: 'string', minLength: 1, maxLength: 60 },
+                equivalent_weight_g: { type: 'number', minimum: 1, maximum: 5000 },
+              },
+            },
+          },
+        },
+      },
+      samplePayload: {
+        name: 'Greek Yogurt Plain',
+        calories_100g: 97,
+        protein_100g: 9,
+        carbs_100g: 3.6,
+        fats_100g: 5,
+        portions: [{ name: '1 pot', equivalent_weight_g: 170 }],
+      },
+      execute: (payload) => {
+        const sanitizedPortions = Array.isArray(payload.portions)
+          ? payload.portions
+              .filter(
+                (p) =>
+                  p &&
+                  typeof p.name === 'string' &&
+                  p.name.trim().length > 0 &&
+                  Number.isFinite(Number(p.equivalent_weight_g)) &&
+                  Number(p.equivalent_weight_g) >= 1,
+              )
+              .slice(0, 10)
+              .map((p) => ({
+                name: p.name.trim().slice(0, 60),
+                equivalent_weight_g: clampFinite(p.equivalent_weight_g, 1, 5000, 100),
+              }))
+          : undefined;
+
+        onOpenCreateCustomFood({
+          name: payload.name.trim().slice(0, 200),
+          calories_100g: clampFinite(payload.calories_100g, 0, 900, 0),
+          protein_100g: clampFinite(payload.protein_100g, 0, 100, 0),
+          carbs_100g: clampFinite(payload.carbs_100g, 0, 100, 0),
+          fats_100g: clampFinite(payload.fats_100g, 0, 100, 0),
+          ...(sanitizedPortions && sanitizedPortions.length > 0
+            ? { portions: sanitizedPortions }
+            : {}),
         });
       },
     }),

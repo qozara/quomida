@@ -28,6 +28,7 @@ import {
   type UXSyncState
 } from '@quomida/cloud-providers';
 import { dictionaries, type LocaleKey } from '@quomida/i18n-locales';
+import { isValidIsoDate } from '../agent/quomidaAgentActions.js';
 import { useCloudProviderRegistry } from '../cloud-providers/index.js';
 
 export type LanguagePreference = 'system' | 'es' | 'en';
@@ -132,7 +133,8 @@ interface AppContextType {
       availablePortions?: Portion[];
       mealType?: MealType;
     }>,
-    mealType: MealType
+    mealType: MealType,
+    dateOverride?: string
   ) => Promise<void>;
   deleteLogItem: (id: string) => Promise<void>;
   addCustomIngredient: (ing: Omit<BaseIngredient, 'id' | 'source'> & { id?: string }, portions?: { name: string, equivalent_weight_g: number }[]) => Promise<string>;
@@ -986,9 +988,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       availablePortions?: Portion[];
       mealType?: MealType;
     }>,
-    mealType: MealType
+    mealType: MealType,
+    dateOverride?: string
   ) => {
     if (!dbService || items.length === 0) return;
+    const targetDate = dateOverride && isValidIsoDate(dateOverride) ? dateOverride : selectedDate;
 
     for (const item of items) {
       const { food, quantity, portionName, availablePortions } = item;
@@ -1022,7 +1026,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const macrosSnapshot = createMacroSnapshot(rawMacros);
 
       await dbService.logFood({
-        date: selectedDate,
+        date: targetDate,
         meal_type: item.mealType || mealType,
         food_reference_id: food.id,
         food_name: food.name,
@@ -1033,7 +1037,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     try {
-      const updatedSettings = await dbService.runAdaptiveCalibrationIfNeeded(selectedDate, true);
+      const updatedSettings = await dbService.runAdaptiveCalibrationIfNeeded(targetDate, true);
       if (updatedSettings) {
         setUserSettings(updatedSettings);
       }

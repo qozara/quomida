@@ -154,6 +154,8 @@ export const IngredientBuilder: React.FC<IngredientBuilderProps> = ({
           console.warn('[IngredientBuilder] Failed to load portions for editing ingredient:', err);
         });
         return () => { isCancelled = true; };
+      } else {
+        setPortions([]);
       }
     }
   }, [initialIngredient, db]);

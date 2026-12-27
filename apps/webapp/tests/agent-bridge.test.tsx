@@ -2,7 +2,7 @@
  * @vitest-environment jsdom
  */
 import React from 'react';
-import { render, screen, fireEvent, waitFor, cleanup, act } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   AgentBridgeProvider,
@@ -14,17 +14,17 @@ import {
   type AgentExecutionHelpers,
   type QozaraAgentEnvelope,
 } from '@qozara/pwa-kit/agent-bridge';
-import { en, es } from '@quomida/i18n-locales';
+import { BatchMealResolver, type BaseIngredient, type ICatalogProvider } from '@quomida/domain-core';
+import { en } from '@quomida/i18n-locales';
 import {
   buildQuomidaAgentActions,
   isValidIsoDate,
-  persistAgentMeal,
   QUOMIDA_PROMPT_OPTIONS,
-  type AgentLogMealPayload,
+  resolveAgentMealBatch,
   type AgentLogWeightPayload,
 } from '../src/agent/quomidaAgentActions.js';
-import { AgentMealReviewModal } from '../src/components/AgentMealReviewModal.js';
 import { AgentWeightConfirmModal } from '../src/components/AgentWeightConfirmModal.js';
+import { BatchAiMealReviewModal } from '../src/components/BatchAiMealReviewModal.js';
 import { SchemaRemediationModal } from '../src/components/sync/SchemaRemediationModal.js';
 import { DatabaseRecoveryScreen } from '../src/components/DatabaseRecoveryScreen.js';
 import { HeaderSyncTrigger } from '../src/components/sync/HeaderSyncTrigger.js';
@@ -36,7 +36,38 @@ vi.mock('../src/context/AppContext.js', () => ({
   useApp: () => mockUseApp(),
 }));
 
-describe('Quomida External Agent Bridge & Unified Shell Integration', () => {
+const CATALOG_FIXTURE: BaseIngredient[] = [
+  {
+    id: 'cat_chicken_breast',
+    name: 'Chicken breast, raw',
+    source: 'system',
+    lang: 'en',
+    calories_100g: 120,
+    protein_100g: 22.5,
+    carbs_100g: 0,
+    fats_100g: 2.6,
+  },
+  {
+    id: 'cat_milanesa',
+    name: 'Milanesa de carne',
+    source: 'system',
+    lang: 'es',
+    calories_100g: 240,
+    protein_100g: 20,
+    carbs_100g: 15,
+    fats_100g: 11,
+  },
+];
+
+const mockCatalogProvider: ICatalogProvider = {
+  searchIngredients: vi.fn(async (query: string) => {
+    const q = query.trim().toLowerCase();
+    return CATALOG_FIXTURE.filter((item) => item.name.toLowerCase().includes(q));
+  }),
+  getPortionsForIngredient: vi.fn(async () => []),
+};
+
+describe('Quomida Catalog-Grounded External Agent Bridge & Unified Shell Integration', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     window.history.replaceState(null, '', '/');
@@ -56,41 +87,105 @@ describe('Quomida External Agent Bridge & Unified Shell Integration', () => {
   });
 
   describe('buildQuomidaAgentActions & RxDB schema alignment', () => {
-    it('defines log_meal and log_weight actions and applies defaultDate when omitted or invalid', () => {
+    it('defines log_meal, create_custom_food, and log_weight actions with zero macro fields in log_meal', async () => {
       const onOpenMealReview = vi.fn();
+      const onOpenCreateCustomFood = vi.fn();
       const onOpenWeightConfirm = vi.fn();
 
       const actions = buildQuomidaAgentActions({
-        defaultDate: '2026-12-21',
+        defaultDate: '2026-12-22',
         onOpenMealReview,
+        onOpenCreateCustomFood,
         onOpenWeightConfirm,
       });
 
-      expect(actions.map((a) => a.name)).toEqual(['log_meal', 'log_weight']);
+      expect(actions.map((a) => a.name)).toEqual([
+        'log_meal',
+        'create_custom_food',
+        'log_weight',
+      ]);
       expect(QUOMIDA_PROMPT_OPTIONS.domainRules?.length).toBeGreaterThan(0);
 
       const logMeal = actions.find((a) => a.name === 'log_meal')!;
+      // Rejects raw confabulated calories/macros on log_meal
+      expect(
+        validateActionPayload(logMeal.inputSchema, {
+          items: [{ foodQuery: 'milanesa', calories: 500 }],
+        }).valid,
+      ).toBe(false);
+
       const mealPayload = {
         mealType: 'meal_lunch',
         date: 'not-a-date',
-        items: [{ name: 'Tuna salad', calories: 320, protein_g: 30, carbs_g: 8, fat_g: 18 }],
+        items: [{ foodQuery: 'milanesa de carne', quantity: 200, unit: 'g' }],
       };
-      logMeal.execute(mealPayload, makeHelpers('log_meal', mealPayload));
+      await logMeal.execute(mealPayload, makeHelpers('log_meal', mealPayload));
 
       expect(onOpenMealReview).toHaveBeenCalledWith({
         mealType: 'meal_lunch',
-        date: '2026-12-21',
-        items: [{ name: 'Tuna salad', calories: 320, protein_g: 30, carbs_g: 8, fat_g: 18 }],
+        date: '2026-12-22',
+        compositeDishName: undefined,
+        items: [{ foodQuery: 'milanesa de carne', searchAlias: undefined, quantity: 200, unit: 'g' }],
       });
 
       const logWeight = actions.find((a) => a.name === 'log_weight')!;
       const weightPayload = { weightKg: 73.5, note: 'After workout' };
-      logWeight.execute(weightPayload, makeHelpers('log_weight', weightPayload));
+      await logWeight.execute(weightPayload, makeHelpers('log_weight', weightPayload));
 
       expect(onOpenWeightConfirm).toHaveBeenCalledWith({
         weightKg: 73.5,
-        date: '2026-12-21',
+        date: '2026-12-22',
         note: 'After workout',
+      });
+    });
+
+    it('validates create_custom_food per-100g bounds and passes sanitized draft to onOpenCreateCustomFood', async () => {
+      const onOpenCreateCustomFood = vi.fn();
+      const actions = buildQuomidaAgentActions({
+        defaultDate: '2026-12-22',
+        onOpenMealReview: vi.fn(),
+        onOpenCreateCustomFood,
+        onOpenWeightConfirm: vi.fn(),
+      });
+
+      const createFood = actions.find((a) => a.name === 'create_custom_food')!;
+      expect(
+        validateActionPayload(createFood.inputSchema, {
+          name: 'Impossible Oil',
+          calories_100g: 950,
+          protein_100g: 0,
+          carbs_100g: 0,
+          fats_100g: 100,
+        }).valid,
+      ).toBe(false);
+      expect(
+        validateActionPayload(createFood.inputSchema, {
+          name: 'Impossible Protein',
+          calories_100g: 400,
+          protein_100g: 120,
+          carbs_100g: 0,
+          fats_100g: 0,
+        }).valid,
+      ).toBe(false);
+
+      const validPayload = {
+        name: '  Yogur Griego  ',
+        calories_100g: 97,
+        protein_100g: 9,
+        carbs_100g: 3.6,
+        fats_100g: 5,
+        portions: [{ name: '1 pot', equivalent_weight_g: 170 }],
+      };
+      expect(validateActionPayload(createFood.inputSchema, validPayload).valid).toBe(true);
+      await createFood.execute(validPayload, makeHelpers('create_custom_food', validPayload));
+
+      expect(onOpenCreateCustomFood).toHaveBeenCalledWith({
+        name: 'Yogur Griego',
+        calories_100g: 97,
+        protein_100g: 9,
+        carbs_100g: 3.6,
+        fats_100g: 5,
+        portions: [{ name: '1 pot', equivalent_weight_g: 170 }],
       });
     });
 
@@ -100,8 +195,9 @@ describe('Quomida External Agent Bridge & Unified Shell Integration', () => {
       expect(isValidIsoDate('')).toBe(false);
 
       const actions = buildQuomidaAgentActions({
-        defaultDate: '2026-12-21',
+        defaultDate: '2026-12-22',
         onOpenMealReview: vi.fn(),
+        onOpenCreateCustomFood: vi.fn(),
         onOpenWeightConfirm: vi.fn(),
       });
 
@@ -118,220 +214,267 @@ describe('Quomida External Agent Bridge & Unified Shell Integration', () => {
     });
   });
 
-  describe('persistAgentMeal', () => {
-    it('logs directly via logFood with deterministic IDs, clamps NaN, calibrates and syncs once', async () => {
-      const logFood = vi.fn().mockResolvedValue('id');
-      const runAdaptiveCalibrationIfNeeded = vi.fn().mockResolvedValue(null);
-      const forceSync = vi.fn().mockResolvedValue(undefined);
-
-      await persistAgentMeal(
+  describe('resolveAgentMealBatch (catalog-grounded resolution)', () => {
+    it('resolves cataloged items deterministically, retries searchAlias, marks unknown items unmatched, and defaults to batch mode', async () => {
+      const resolved = await resolveAgentMealBatch(
         {
           mealType: 'meal_lunch',
-          date: '2026-12-21',
+          date: '2026-12-22',
+          compositeDishName: 'Milanesa con pollo y fruta rara',
           items: [
-            { name: 'Chicken breast', quantity: 150, unit: 'g', calories: 248, protein_g: 46, carbs_g: Number.NaN, fat_g: 5.26 },
-            { name: 'Jasmine rice', quantity: 0, unit: 'cup', calories: -10, protein_g: 4, carbs_g: 45, fat_g: 0.4 },
+            { foodQuery: 'milanesa de carne', quantity: 200, unit: 'g' },
+            {
+              foodQuery: 'pechuga desconocida',
+              searchAlias: 'chicken breast',
+              quantity: 100,
+              unit: 'g',
+            },
+            { foodQuery: 'fruta galactica inexistente', quantity: 1, unit: 'unit' },
           ],
         },
-        'sess_abc123',
-        { logFood, runAdaptiveCalibrationIfNeeded, forceSync },
+        {
+          customIngredients: [],
+          customRecipes: [],
+          customPortions: [],
+          existingRecipes: [],
+          catalogProvider: mockCatalogProvider,
+          locale: 'es',
+        },
       );
 
-      expect(logFood).toHaveBeenCalledTimes(2);
-      expect(logFood).toHaveBeenNthCalledWith(
-        1,
-        expect.objectContaining({
-          id: 'agent_sess_abc123_0',
-          date: '2026-12-21',
-          meal_type: 'meal_lunch',
-          food_reference_id: 'ai_agent_2026-12-21_chicken_breast',
-          quantity: 150,
-          portion_name: '150 g',
-          macros: { calories: 248, protein: 46, carbs: 0, fats: 5.3 },
-        }),
-      );
-      expect(logFood).toHaveBeenNthCalledWith(
-        2,
-        expect.objectContaining({
-          id: 'agent_sess_abc123_1',
-          quantity: 0.01,
-          macros: { calories: 0, protein: 4, carbs: 45, fats: 0.4 },
-        }),
-      );
-      expect(runAdaptiveCalibrationIfNeeded).toHaveBeenCalledTimes(1);
-      expect(runAdaptiveCalibrationIfNeeded).toHaveBeenCalledWith('2026-12-21', true);
-      expect(forceSync).toHaveBeenCalledTimes(1);
+      expect(resolved.defaultLoggingMode).toBe('batch');
+      expect(resolved.detectedMealType).toBe('meal_lunch');
+      expect(resolved.items).toHaveLength(3);
+
+      // Item 0: exact catalog match (200g * 240kcal/100g = 480 kcal)
+      expect(resolved.items[0].unmatched).toBe(false);
+      expect(resolved.items[0].food?.id).toBe('cat_milanesa');
+      expect(resolved.items[0].macros.calories).toBe(480);
+
+      // Item 1: fell back to searchAlias ("chicken breast"), kept original rawQuery
+      expect(resolved.items[1].unmatched).toBe(false);
+      expect(resolved.items[1].food?.id).toBe('cat_chicken_breast');
+      expect(resolved.items[1].rawQuery).toBe('pechuga desconocida');
+      expect(resolved.items[1].macros.calories).toBe(120);
+
+      // Item 2: truly missing from catalog -> explicitly unmatched, 0 kcal (zero confabulation)
+      expect(resolved.items[2].unmatched).toBe(true);
+      expect(resolved.items[2].food).toBeNull();
+      expect(resolved.items[2].macros.calories).toBe(0);
+
+      // Totals include only verified catalog matches
+      expect(resolved.totalMacros.calories).toBe(600);
     });
 
-    it('reuses identical IDs when retried after a partial failure', async () => {
-      const seenIds: string[] = [];
-      let callCount = 0;
-      const logFood = vi.fn().mockImplementation(async (entry) => {
-        callCount += 1;
-        seenIds.push(entry.id);
-        if (callCount === 2) throw new Error('Transient error');
-        return entry.id;
-      });
-      const deps = {
-        logFood,
-        runAdaptiveCalibrationIfNeeded: vi.fn().mockResolvedValue(null),
-        forceSync: vi.fn().mockResolvedValue(undefined),
-      };
-      const payload: AgentLogMealPayload = {
-        mealType: 'meal_dinner',
-        date: '2026-12-21',
-        items: [
-          { name: 'Item A', calories: 100 },
-          { name: 'Item B', calories: 200 },
-        ],
-      };
+    it('handles empty items, duplicate searchAlias without retry, unmatched alias, quantity clamping, and omitted mealType/unit', async () => {
+      const resolveBatchSpy = vi.spyOn(BatchMealResolver.prototype, 'resolveBatch');
+      resolveBatchSpy.mockClear();
 
-      await expect(persistAgentMeal(payload, 'retry_1', deps)).rejects.toThrow('Transient error');
-      await persistAgentMeal(payload, 'retry_1', deps);
+      const empty = await resolveAgentMealBatch(
+        { items: [] },
+        {
+          customIngredients: [],
+          customRecipes: [],
+          customPortions: [],
+          existingRecipes: [],
+          catalogProvider: mockCatalogProvider,
+          locale: 'en',
+        },
+      );
+      expect(empty.items).toHaveLength(0);
+      expect(empty.totalMacros.calories).toBe(0);
+      expect(empty.defaultLoggingMode).toBe('batch');
 
-      expect(seenIds).toEqual([
-        'agent_retry_1_0',
-        'agent_retry_1_1',
-        'agent_retry_1_0',
-        'agent_retry_1_1',
-      ]);
+      resolveBatchSpy.mockClear();
+      const edge = await resolveAgentMealBatch(
+        {
+          items: [
+            { foodQuery: 'unknown food', searchAlias: 'UNKNOWN FOOD', quantity: 0 },
+            { foodQuery: 'still unknown', searchAlias: 'also missing', quantity: -5 },
+            { foodQuery: 'milanesa de carne', quantity: Number.NaN },
+            { foodQuery: 'chicken breast', quantity: 50000 },
+          ],
+        },
+        {
+          customIngredients: [],
+          customRecipes: [],
+          customPortions: [],
+          existingRecipes: [],
+          catalogProvider: mockCatalogProvider,
+          locale: 'en',
+        },
+      );
+      // 1 initial batch call + 1 retry for 'also missing' (NOT for 'UNKNOWN FOOD' === rawQuery)
+      const retriedInputs = resolveBatchSpy.mock.calls.map(([arg]) => arg.rawInput);
+      expect(retriedInputs).toHaveLength(2);
+      expect(retriedInputs[1]).toBe('also missing');
+      expect(edge.items[0].unmatched).toBe(true);
+      expect(edge.items[1].unmatched).toBe(true);
+      expect(edge.items[2].unmatched).toBe(false);
+      expect(edge.items[2].calculatedWeightGrams).toBe(1);
+      expect(edge.items[3].unmatched).toBe(false);
+      expect(edge.items[3].calculatedWeightGrams).toBe(10000);
+      expect(edge.defaultLoggingMode).toBe('batch');
+      resolveBatchSpy.mockRestore();
+    });
+
+    it('clears synthesizedRecipe when an item is recovered via searchAlias', async () => {
+      const resolved = await resolveAgentMealBatch(
+        {
+          mealType: 'meal_dinner',
+          compositeDishName: 'Custom plate',
+          items: [
+            { foodQuery: 'milanesa de carne', quantity: 100, unit: 'g' },
+            { foodQuery: 'mystery poultry', searchAlias: 'chicken breast', quantity: 100, unit: 'g' },
+          ],
+        },
+        {
+          customIngredients: [],
+          customRecipes: [],
+          customPortions: [],
+          existingRecipes: [],
+          catalogProvider: mockCatalogProvider,
+          locale: 'en',
+        },
+      );
+      expect(resolved.items.every((it) => !it.unmatched)).toBe(true);
+      expect(resolved.synthesizedRecipe).toBeUndefined();
+      expect(resolved.defaultLoggingMode).toBe('batch');
     });
   });
 
-  describe('AgentMealReviewModal', () => {
-    const sampleMeal: AgentLogMealPayload = {
-      mealType: 'meal_lunch',
-      date: '2026-12-21',
-      items: [
-        { name: 'Grilled chicken', quantity: 150, unit: 'g', calories: 248, protein_g: 46, carbs_g: 0, fat_g: 5 },
-        { name: 'Rice', quantity: 1, unit: 'cup', calories: 205, protein_g: 4, carbs_g: 45, fat_g: 0.4 },
-      ],
-    };
+  describe('create_custom_food flattened keys and validation bounds', () => {
+    it('accepts flattened underscore-stripped keys via dispatcher and rejects invalid bounds/extras', async () => {
+      const onOpenCreateCustomFood = vi.fn();
+      const actions = buildQuomidaAgentActions({
+        defaultDate: '2026-12-22',
+        onOpenMealReview: vi.fn(),
+        onOpenCreateCustomFood,
+        onOpenWeightConfirm: vi.fn(),
+      });
 
-    it('renders nothing when payload is null', () => {
-      const { container } = render(
-        <AgentMealReviewModal payload={null} onClose={vi.fn()} onConfirm={vi.fn()} />,
-      );
-      expect(container.firstChild).toBeNull();
+      const dispatcher = new AgentCommandDispatcher({
+        appId: 'quomida',
+        actions,
+      });
+
+      const raw =
+        'qozara-cmd:v1:{"v":1,"appId":"quomida","cmdId":"flat-food-1","action":"createcustomfood","name":"Greek Yogurt","calories100g":59,"protein100g":10,"carbs100g":3.6,"fats100g":0.4,"portions":[{"name":"cup","equivalentweightg":200}]}';
+
+      const result = await dispatcher.dispatchRawInput(raw, 'clipboard');
+      expect(result.status).toBe('executed');
+      expect(result.action).toBe('create_custom_food');
+      expect(onOpenCreateCustomFood).toHaveBeenCalledWith({
+        name: 'Greek Yogurt',
+        calories_100g: 59,
+        protein_100g: 10,
+        carbs_100g: 3.6,
+        fats_100g: 0.4,
+        portions: [{ name: 'cup', equivalent_weight_g: 200 }],
+      });
+
+      const createFood = actions.find((a) => a.name === 'create_custom_food')!;
+      expect(
+        validateActionPayload(createFood.inputSchema, {
+          name: 'Bad',
+          calories_100g: -1,
+          protein_100g: 0,
+          carbs_100g: 0,
+          fats_100g: 0,
+        }).valid,
+      ).toBe(false);
+      expect(
+        validateActionPayload(createFood.inputSchema, {
+          name: 'TooMany',
+          calories_100g: 100,
+          protein_100g: 10,
+          carbs_100g: 10,
+          fats_100g: 2,
+          portions: Array.from({ length: 11 }, (_, i) => ({
+            name: `p${i}`,
+            equivalent_weight_g: 10,
+          })),
+        }).valid,
+      ).toBe(false);
+      expect(
+        validateActionPayload(createFood.inputSchema, {
+          name: 'Extra',
+          calories_100g: 100,
+          protein_100g: 10,
+          carbs_100g: 10,
+          fats_100g: 2,
+          unexpectedField: true,
+        }).valid,
+      ).toBe(false);
     });
+  });
 
-    it('allows changing meal type, removing an item, and confirming remaining items with sessionId', async () => {
+  describe('BatchAiMealReviewModal targetDate & batch default', () => {
+    it('shows visible date input with mismatch/past warning and forwards edited targetDate in batch mode', async () => {
+      const logBatchFoodItems = vi.fn().mockResolvedValue(undefined);
+      const addRecipe = vi.fn().mockResolvedValue(undefined);
       const onClose = vi.fn();
-      const onConfirm = vi.fn().mockResolvedValue(undefined);
+
+      mockUseApp.mockReturnValue({
+        logBatchFoodItems,
+        addRecipe,
+        ingredients: [],
+        recipes: [],
+        recipeFoods: [],
+        db: null,
+        selectedDate: '2026-12-27',
+        locale: 'en',
+        t: en,
+        userSettings: {},
+      });
+
+      const resolved = await resolveAgentMealBatch(
+        {
+          mealType: 'meal_lunch',
+          date: '2026-12-20',
+          items: [{ foodQuery: 'milanesa de carne', quantity: 100, unit: 'g' }],
+        },
+        {
+          customIngredients: [],
+          customRecipes: [],
+          customPortions: [],
+          existingRecipes: [],
+          catalogProvider: mockCatalogProvider,
+          locale: 'en',
+        },
+      );
 
       render(
-        <AgentMealReviewModal payload={sampleMeal} onClose={onClose} onConfirm={onConfirm} />,
-      );
-
-      expect(screen.getByText('Total: 453 kcal')).toBeDefined();
-      expect(screen.getByText(/F 0g/)).toBeDefined();
-
-      fireEvent.change(screen.getByTestId('agent-meal-type-select'), {
-        target: { value: 'meal_dinner' },
-      });
-      const removeBtn = screen.getByRole('button', { name: 'Remove Rice' });
-      expect(removeBtn.className).toContain('min-h-[44px]');
-      expect(removeBtn.className).toContain('min-w-[44px]');
-      fireEvent.click(removeBtn);
-
-      expect(screen.getByText('Total: 248 kcal')).toBeDefined();
-
-      fireEvent.click(screen.getByTestId('agent-meal-confirm-btn'));
-
-      await waitFor(() => {
-        expect(onConfirm).toHaveBeenCalledWith(
-          {
-            mealType: 'meal_dinner',
-            date: '2026-12-21',
-            items: [sampleMeal.items[0]],
-          },
-          expect.any(String),
-        );
-        expect(onClose).toHaveBeenCalled();
-      });
-    });
-
-    it('disables all controls while saving and prevents mid-save payload overwrite', async () => {
-      let resolveSave!: () => void;
-      const savePromise = new Promise<void>((resolve) => {
-        resolveSave = resolve;
-      });
-      const onClose = vi.fn();
-      const onConfirm = vi.fn().mockReturnValue(savePromise);
-
-      const { rerender } = render(
-        <AgentMealReviewModal payload={sampleMeal} onClose={onClose} onConfirm={onConfirm} />,
-      );
-
-      fireEvent.click(screen.getByTestId('agent-meal-confirm-btn'));
-
-      await waitFor(() => {
-        expect((screen.getByTestId('agent-meal-type-select') as HTMLSelectElement).disabled).toBe(true);
-        expect((screen.getByTestId('agent-meal-date-input') as HTMLInputElement).disabled).toBe(true);
-        expect((screen.getByRole('button', { name: 'Remove Rice' }) as HTMLButtonElement).disabled).toBe(true);
-      });
-
-      fireEvent.keyDown(window, { key: 'Escape' });
-      expect(onClose).not.toHaveBeenCalled();
-
-      const incomingMeal: AgentLogMealPayload = {
-        mealType: 'meal_snack',
-        date: '2026-12-22',
-        items: [{ name: 'Apple', calories: 95 }],
-      };
-      rerender(
-        <AgentMealReviewModal payload={incomingMeal} onClose={onClose} onConfirm={onConfirm} />,
-      );
-
-      expect(screen.queryByText('Apple')).toBeNull();
-      expect(screen.getByText('Grilled chicken')).toBeDefined();
-
-      await act(async () => {
-        resolveSave();
-        await savePromise;
-      });
-      expect(onClose).toHaveBeenCalledTimes(1);
-    });
-
-    it('renders localized Spanish labels and disables confirm on invalid date', () => {
-      render(
-        <AgentMealReviewModal
-          payload={sampleMeal}
-          onClose={vi.fn()}
-          onConfirm={vi.fn()}
-          labels={es.agentBridge}
+        <BatchAiMealReviewModal
+          isOpen
+          batchMeal={resolved}
+          targetDate="2026-12-20"
+          onClose={onClose}
         />,
       );
 
-      expect(screen.getByText(es.agentBridge.reviewMealTitle)).toBeDefined();
-      fireEvent.change(screen.getByTestId('agent-meal-date-input'), {
-        target: { value: '' },
-      });
-      expect((screen.getByTestId('agent-meal-confirm-btn') as HTMLButtonElement).disabled).toBe(true);
-      expect(screen.getByRole('alert').textContent).toContain(es.agentBridge.invalidDateError);
-    });
+      const dateInput = screen.getByTestId('batch-review-date-input') as HTMLInputElement;
+      expect(dateInput.value).toBe('2026-12-20');
+      expect(screen.getByTestId('batch-review-date-warning')).toBeDefined();
 
-    it('displays inline error and stays open when onConfirm rejects', async () => {
-      const onClose = vi.fn();
-      const onConfirm = vi.fn().mockRejectedValue(new Error('Storage full'));
+      fireEvent.change(dateInput, { target: { value: '2026-12-21' } });
+      expect(dateInput.value).toBe('2026-12-21');
 
-      render(
-        <AgentMealReviewModal payload={sampleMeal} onClose={onClose} onConfirm={onConfirm} />,
-      );
-
-      fireEvent.click(screen.getByTestId('agent-meal-confirm-btn'));
+      const confirmBtn = screen.getByTestId('btn-log-batch-ai');
+      fireEvent.click(confirmBtn);
 
       await waitFor(() => {
-        expect(screen.getByRole('alert').textContent).toContain('Storage full');
+        expect(logBatchFoodItems).toHaveBeenCalledTimes(1);
       });
-      expect(onClose).not.toHaveBeenCalled();
+      expect(logBatchFoodItems.mock.calls[0][2]).toBe('2026-12-21');
+      expect(addRecipe).not.toHaveBeenCalled();
     });
   });
 
   describe('AgentWeightConfirmModal', () => {
     const sampleWeight: AgentLogWeightPayload = {
       weightKg: 74.2,
-      date: '2026-12-21',
+      date: '2026-12-22',
       note: 'Morning weigh-in',
     };
 
@@ -362,7 +505,7 @@ describe('Quomida External Agent Bridge & Unified Shell Integration', () => {
       fireEvent.change(dateInput, { target: { value: '' } });
       expect(confirmBtn.disabled).toBe(true);
 
-      fireEvent.change(dateInput, { target: { value: '2026-12-21' } });
+      fireEvent.change(dateInput, { target: { value: '2026-12-22' } });
       fireEvent.change(input, { target: { value: '73.8' } });
       expect(confirmBtn.disabled).toBe(false);
 
@@ -371,7 +514,7 @@ describe('Quomida External Agent Bridge & Unified Shell Integration', () => {
       await waitFor(() => {
         expect(onConfirm).toHaveBeenCalledWith({
           weightKg: 73.8,
-          date: '2026-12-21',
+          date: '2026-12-22',
           note: 'Morning weigh-in',
         });
         expect(onClose).toHaveBeenCalled();
@@ -523,13 +666,14 @@ describe('Quomida External Agent Bridge & Unified Shell Integration', () => {
     });
   });
 
-  describe('AgentBridgeProvider + AgentIngressBanner + AgentSetupWizard', () => {
+  describe('AgentBridgeProvider + AgentIngressBanner + AgentCommandDispatcher', () => {
     it('shows error banner when incoming command targets a different app (quozen)', async () => {
       const onOpenMealReview = vi.fn();
       const onOpenWeightConfirm = vi.fn();
       const actions = buildQuomidaAgentActions({
-        defaultDate: '2026-12-21',
+        defaultDate: '2026-12-22',
         onOpenMealReview,
+        onOpenCreateCustomFood: vi.fn(),
         onOpenWeightConfirm,
       });
 
@@ -562,11 +706,12 @@ describe('Quomida External Agent Bridge & Unified Shell Integration', () => {
       expect(onOpenWeightConfirm).not.toHaveBeenCalled();
     });
 
-    it('accepts the real UAT flattened logmeal payload with stripped underscores and omitted mealType', async () => {
+    it('accepts flattened underscore-stripped logmeal query payload with omitted mealType and no macros', async () => {
       const onOpenMealReview = vi.fn();
       const actions = buildQuomidaAgentActions({
         defaultDate: '2026-12-22',
         onOpenMealReview,
+        onOpenCreateCustomFood: vi.fn(),
         onOpenWeightConfirm: vi.fn(),
       });
 
@@ -575,19 +720,21 @@ describe('Quomida External Agent Bridge & Unified Shell Integration', () => {
         actions,
       });
 
-      const uatPayload =
-        'qozara-cmd:v1:{"v":1,"appId":"quomida","cmdId":"a6f84b8e-7d5c-4f29-9b2a-3f7f9c3d2a98","action":"logmeal","date":"2026-12-22","items":[{"name":"Milanesas","quantity":1000,"unit":"g","calories":500,"proteing":30,"carbsg":20,"fatg":25},{"name":"Puré","quantity":500,"unit":"g","calories":350,"proteing":5,"carbsg":70,"fatg":2},{"name":"Papas fritas","quantity":500,"unit":"g","calories":400,"proteing":3,"carbsg":80,"fatg":35}]}';
+      const raw =
+        'qozara-cmd:v1:{"v":1,"appId":"quomida","cmdId":"flat-meal-1","action":"logmeal","date":"2026-12-22","items":[{"foodquery":"Milanesas","quantity":300,"unit":"g"},{"foodquery":"Puré","searchalias":"mashed potatoes","quantity":200,"unit":"g"},{"foodquery":"Papas fritas","quantity":150,"unit":"g"}]}';
 
-      const result = await dispatcher.dispatchRawInput(uatPayload, 'clipboard');
+      const result = await dispatcher.dispatchRawInput(raw, 'clipboard');
       expect(result.status).toBe('executed');
+      expect(result.action).toBe('log_meal');
       expect(onOpenMealReview).toHaveBeenCalledTimes(1);
       expect(onOpenMealReview).toHaveBeenCalledWith({
         mealType: expect.stringMatching(/^meal_(breakfast|lunch|dinner|snack)$/),
         date: '2026-12-22',
+        compositeDishName: undefined,
         items: [
-          { name: 'Milanesas', quantity: 1000, unit: 'g', calories: 500, protein_g: 30, carbs_g: 20, fat_g: 25 },
-          { name: 'Puré', quantity: 500, unit: 'g', calories: 350, protein_g: 5, carbs_g: 70, fat_g: 2 },
-          { name: 'Papas fritas', quantity: 500, unit: 'g', calories: 400, protein_g: 3, carbs_g: 80, fat_g: 35 },
+          { foodQuery: 'Milanesas', searchAlias: undefined, quantity: 300, unit: 'g' },
+          { foodQuery: 'Puré', searchAlias: 'mashed potatoes', quantity: 200, unit: 'g' },
+          { foodQuery: 'Papas fritas', searchAlias: undefined, quantity: 150, unit: 'g' },
         ],
       });
     });
