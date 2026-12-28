@@ -28,6 +28,7 @@ import {
   type UXSyncState
 } from '@quomida/cloud-providers';
 import { dictionaries, type LocaleKey } from '@quomida/i18n-locales';
+import { isValidIsoDate } from '../agent/quomidaAgentActions.js';
 import { useCloudProviderRegistry } from '../cloud-providers/index.js';
 
 export type LanguagePreference = 'system' | 'es' | 'en';
@@ -110,6 +111,7 @@ interface AppContextType {
   activeProvider: CloudSyncProvider | null;
   isOnline: boolean;
   lastSyncedTime: string | null;
+  lastSyncedAtMs?: number | null;
   itemCounts: { logs: number; customFoods: number };
   forceSync: () => Promise<void>;
   reconnectProvider: () => Promise<void>;
@@ -131,7 +133,8 @@ interface AppContextType {
       availablePortions?: Portion[];
       mealType?: MealType;
     }>,
-    mealType: MealType
+    mealType: MealType,
+    dateOverride?: string
   ) => Promise<void>;
   deleteLogItem: (id: string) => Promise<void>;
   addCustomIngredient: (ing: Omit<BaseIngredient, 'id' | 'source'> & { id?: string }, portions?: { name: string, equivalent_weight_g: number }[]) => Promise<string>;
@@ -251,6 +254,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [weightLogs, setWeightLogs] = useState<WeightLog[]>([]);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('idle');
   const [lastSyncedTime, setLastSyncedTime] = useState<string | null>(new Date().toLocaleTimeString());
+  const [lastSyncedAtMs, setLastSyncedAtMs] = useState<number | null>(null);
+  const parseSyncTimestampMs = (raw: string | null | undefined, fallbackMs: number | null): number | null => {
+    if (!raw) return fallbackMs;
+    const parsed = Date.parse(raw);
+    return Number.isNaN(parsed) ? fallbackMs : parsed;
+  };
   const [itemCounts, setItemCounts] = useState<{ logs: number; customFoods: number }>({ logs: 0, customFoods: 0 });
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isCatalogOpen, setIsCatalogOpen] = useState(false);
@@ -358,11 +367,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return;
     }
     setSyncStatus(activeProvider.getStatus());
-    setLastSyncedTime(activeProvider.getLastSyncedTime());
+    const initialSynced = activeProvider.getLastSyncedTime();
+    setLastSyncedTime(initialSynced);
+    setLastSyncedAtMs(parseSyncTimestampMs(initialSynced, null));
     const unsubStatus = activeProvider.onStatusChange
       ? activeProvider.onStatusChange((newStatus) => {
           setSyncStatus(newStatus);
-          setLastSyncedTime(activeProvider.getLastSyncedTime());
+          const nextSynced = activeProvider.getLastSyncedTime();
+          setLastSyncedTime(nextSynced);
+          setLastSyncedAtMs((prev) => parseSyncTimestampMs(nextSynced, prev));
         })
       : undefined;
     const unsubCreds = activeProvider.onCredentialsChange
@@ -479,7 +492,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   if (updated.theme) setThemeState(updated.theme as any);
                 } finally {
                   setSyncStatus(newAdapter.getStatus());
-                  setLastSyncedTime(newAdapter.getLastSyncedTime() || new Date().toLocaleTimeString());
+                  const rawSynced = newAdapter.getLastSyncedTime();
+                  setLastSyncedTime(rawSynced || new Date().toLocaleTimeString());
+                  setLastSyncedAtMs(parseSyncTimestampMs(rawSynced, Date.now()));
                 }
               }, syncLock, pendingSyncRef).catch(console.error);
             }
@@ -628,7 +643,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       } finally {
         setSyncStatus(activeProvider.getStatus());
-        setLastSyncedTime(activeProvider.getLastSyncedTime() || new Date().toLocaleTimeString());
+        const rawSynced = activeProvider.getLastSyncedTime();
+        setLastSyncedTime(rawSynced || new Date().toLocaleTimeString());
+        setLastSyncedAtMs(parseSyncTimestampMs(rawSynced, Date.now()));
       }
     }, syncLock, pendingSyncRef);
   }, [activeProvider, isOnline, db, dbService, selectedDate]);
@@ -810,22 +827,50 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       await activeProvider.reauthenticate();
     }
     setSyncStatus(activeProvider.getStatus());
-    setLastSyncedTime(activeProvider.getLastSyncedTime() || new Date().toLocaleTimeString());
+    const rawSynced = activeProvider.getLastSyncedTime();
+    setLastSyncedTime(rawSynced || new Date().toLocaleTimeString());
+    setLastSyncedAtMs(parseSyncTimestampMs(rawSynced, Date.now()));
     forceSync().catch(console.error);
   };
 
   const repairSync = async () => {
     if (!activeProvider || !activeProvider.repair) return;
-    await activeProvider.repair();
-    setSyncStatus(activeProvider.getStatus());
-    setLastSyncedTime(activeProvider.getLastSyncedTime() || new Date().toLocaleTimeString());
+    let ran = false;
+    await runWithSyncLock(async () => {
+      ran = true;
+      await activeProvider.repair!();
+      setSyncStatus(activeProvider.getStatus());
+      const rawSynced = activeProvider.getLastSyncedTime();
+      setLastSyncedTime(rawSynced || new Date().toLocaleTimeString());
+      setLastSyncedAtMs(parseSyncTimestampMs(rawSynced, Date.now()));
+    }, syncLock, pendingSyncRef);
+    if (!ran && activeProvider.getStatus() !== 'idle' && activeProvider.getStatus() !== 'synced') {
+      throw new Error(
+        locale === 'es'
+          ? 'Hay una sincronización en curso. Esperá un momento y volvé a intentar.'
+          : 'Sync is currently in progress. Please wait a moment and try again.'
+      );
+    }
   };
 
   const migrateSync = async () => {
     if (!activeProvider || !activeProvider.migrate) return;
-    await activeProvider.migrate();
-    setSyncStatus(activeProvider.getStatus());
-    setLastSyncedTime(activeProvider.getLastSyncedTime() || new Date().toLocaleTimeString());
+    let ran = false;
+    await runWithSyncLock(async () => {
+      ran = true;
+      await activeProvider.migrate!();
+      setSyncStatus(activeProvider.getStatus());
+      const rawSynced = activeProvider.getLastSyncedTime();
+      setLastSyncedTime(rawSynced || new Date().toLocaleTimeString());
+      setLastSyncedAtMs(parseSyncTimestampMs(rawSynced, Date.now()));
+    }, syncLock, pendingSyncRef);
+    if (!ran && activeProvider.getStatus() !== 'idle' && activeProvider.getStatus() !== 'synced') {
+      throw new Error(
+        locale === 'es'
+          ? 'Hay una sincronización en curso. Esperá un momento y volvé a intentar.'
+          : 'Sync is currently in progress. Please wait a moment and try again.'
+      );
+    }
   };
 
   const disconnectProvider = async () => {
@@ -835,6 +880,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     dbService.setCloudSyncProvider(undefined);
     setActiveAdapter(null);
     setSyncStatus('disconnected');
+    setLastSyncedAtMs(null);
     
     // Clear cloud tokens locally without bumping updatedAt or triggering remote push
     if (userSettings) {
@@ -866,7 +912,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     dbService.setCloudSyncProvider(adapter);
     setActiveAdapter(adapter);
     setSyncStatus(adapter.getStatus());
-    setLastSyncedTime(adapter.getLastSyncedTime() || new Date().toLocaleTimeString());
+    const rawSynced = adapter.getLastSyncedTime();
+    setLastSyncedTime(rawSynced || new Date().toLocaleTimeString());
+    setLastSyncedAtMs(parseSyncTimestampMs(rawSynced, Date.now()));
 
     // Immediately trigger initial bidirectional sync to pull existing cloud data
     if (db && isOnline) {
@@ -883,7 +931,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (updated.theme) setThemeState(updated.theme as any);
         } finally {
           setSyncStatus(adapter.getStatus());
-          setLastSyncedTime(adapter.getLastSyncedTime() || new Date().toLocaleTimeString());
+          const rawAfterSync = adapter.getLastSyncedTime();
+          setLastSyncedTime(rawAfterSync || new Date().toLocaleTimeString());
+          setLastSyncedAtMs(parseSyncTimestampMs(rawAfterSync, Date.now()));
         }
       }, syncLock, pendingSyncRef).catch(console.error);
     }
@@ -960,9 +1010,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       availablePortions?: Portion[];
       mealType?: MealType;
     }>,
-    mealType: MealType
+    mealType: MealType,
+    dateOverride?: string
   ) => {
     if (!dbService || items.length === 0) return;
+    const targetDate = dateOverride && isValidIsoDate(dateOverride) ? dateOverride : selectedDate;
 
     for (const item of items) {
       const { food, quantity, portionName, availablePortions } = item;
@@ -996,7 +1048,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const macrosSnapshot = createMacroSnapshot(rawMacros);
 
       await dbService.logFood({
-        date: selectedDate,
+        date: targetDate,
         meal_type: item.mealType || mealType,
         food_reference_id: food.id,
         food_name: food.name,
@@ -1007,7 +1059,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     try {
-      const updatedSettings = await dbService.runAdaptiveCalibrationIfNeeded(selectedDate, true);
+      const updatedSettings = await dbService.runAdaptiveCalibrationIfNeeded(targetDate, true);
       if (updatedSettings) {
         setUserSettings(updatedSettings);
       }
@@ -1120,6 +1172,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         activeProvider,
         isOnline,
         lastSyncedTime,
+        lastSyncedAtMs,
         itemCounts,
         forceSync,
         reconnectProvider,

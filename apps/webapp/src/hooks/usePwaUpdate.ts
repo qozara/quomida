@@ -9,7 +9,7 @@ import {
   type AppUpdateCheckResult,
   type PwaUpdateState,
   type RegisterSWFn,
-} from '@qozara/pwa-update';
+} from '@qozara/pwa-kit/update';
 
 export const VISIBILITY_UPDATE_COOLDOWN_MS = 60 * 60 * 1000; // 1 hour cooldown for foreground resume checks
 

@@ -551,5 +551,28 @@
     "cancel": "Cancel",
     "confirm": "Confirm",
     "delete": "Delete"
+  },
+  "agentBridge": {
+    "pasteShort": "AI",
+    "reviewMealTitle": "Review AI Meal",
+    "mealLabel": "Meal",
+    "dateLabel": "Date",
+    "breakfast": "Breakfast",
+    "lunch": "Lunch",
+    "dinner": "Dinner",
+    "snack": "Snack",
+    "totalLabel": "Total",
+    "cancel": "Cancel",
+    "saving": "Saving…",
+    "logMeal": "Log Meal",
+    "removeItem": "Remove {{name}}",
+    "mealSaveError": "Failed to log meal items.",
+    "confirmWeightTitle": "Confirm Weight Entry",
+    "weightKgLabel": "Weight (kg)",
+    "noteOptionalLabel": "Note (optional)",
+    "saveWeight": "Save Weight",
+    "weightSaveError": "Failed to log weight.",
+    "invalidDateError": "Please enter a valid date (YYYY-MM-DD).",
+    "close": "Close"
   }
 }

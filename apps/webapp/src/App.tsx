@@ -1,8 +1,27 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { GoogleOAuthProvider } from '@react-oauth/google';
 import { GoogleAuthSessionProvider } from '@qozara/google-auth/react';
+import {
+  AGENT_BRIDGE_LOCALES,
+  AgentBridgeProvider,
+  AgentIngressBanner,
+} from '@qozara/pwa-kit/agent-bridge';
+import { PwaErrorBoundary } from '@qozara/pwa-kit/shell';
 import { AppProvider, useApp } from './context/AppContext.js';
 import { DialogProvider } from './context/DialogContext.js';
+import {
+  buildQuomidaAgentActions,
+  getLocalIsoDate,
+  isValidIsoDate,
+  QUOMIDA_PROMPT_OPTIONS,
+  resolveAgentMealBatch,
+  type AgentCreateCustomFoodPayload,
+  type AgentLogWeightPayload,
+} from './agent/quomidaAgentActions.js';
+import { BatchAiMealReviewModal } from './components/BatchAiMealReviewModal.js';
+import { IngredientBuilder } from './components/IngredientBuilder.js';
+import { AgentWeightConfirmModal } from './components/AgentWeightConfirmModal.js';
+import { RemoteCatalogService } from './services/RemoteCatalogService.js';
 import { DashboardDateBar } from './components/DashboardDateBar.js';
 import { MacroRings } from './components/MacroRings.js';
 import { MealSection } from './components/MealSection.js';
@@ -19,12 +38,26 @@ import { AddFoodModal } from './components/AddFoodModal.js';
 import { PwaUpdatePrompt } from './components/PwaUpdatePrompt.js';
 import { UserProfileGoalsScreen } from './components/profile/UserProfileGoalsScreen.js';
 import { HeaderAvatarButton } from './components/HeaderAvatarButton.js';
-import type { BaseIngredient, FoodItem, MealType } from '@quomida/domain-core';
+import type {
+  BaseIngredient,
+  FoodItem,
+  MealType,
+  Portion,
+  ResolvedBatchMeal,
+} from '@quomida/domain-core';
 import { Cloud, X, Target, BarChart3, FolderHeart } from 'lucide-react';
 
 export const DashboardContent: React.FC = () => {
   const {
     t,
+    locale,
+    db,
+    selectedDate,
+    ingredients = [],
+    recipes = [],
+    recipeFoods = [],
+    addCustomIngredient,
+    logWeight,
     isSettingsOpen,
     setIsSettingsOpen,
     isCatalogOpen,
@@ -43,6 +76,95 @@ export const DashboardContent: React.FC = () => {
     userSettings
   } = useApp();
   const [selectedIngredient, setSelectedIngredient] = useState<FoodItem | BaseIngredient | null>(null);
+  const [pendingResolvedMeal, setPendingResolvedMeal] = useState<{
+    batchMeal: ResolvedBatchMeal;
+    targetDate: string;
+  } | null>(null);
+  const [pendingCustomFood, setPendingCustomFood] = useState<FoodItem | null>(null);
+  const [pendingCustomFoodKey, setPendingCustomFoodKey] = useState(0);
+  const [pendingAgentWeight, setPendingAgentWeight] = useState<AgentLogWeightPayload | null>(null);
+  const mealReviewReqIdRef = useRef(0);
+  const pendingResolvedMealRef = useRef(pendingResolvedMeal);
+  pendingResolvedMealRef.current = pendingResolvedMeal;
+
+  const agentLocale = locale === 'es' ? 'es' : 'en';
+
+  const agentActions = useMemo(
+    () =>
+      buildQuomidaAgentActions({
+        defaultDate: isValidIsoDate(selectedDate) ? selectedDate : getLocalIsoDate(),
+        onOpenMealReview: async (payload) => {
+          if (pendingResolvedMealRef.current) {
+            console.info('[App] Ignoring incoming agent log_meal while review modal is open.');
+            return;
+          }
+          const reqId = ++mealReviewReqIdRef.current;
+          let customPortions: Portion[] = [];
+          if (db) {
+            try {
+              const pdocs = await db.portions.find().exec();
+              customPortions = pdocs.map((d: any) => (d.toJSON ? d.toJSON() : d));
+            } catch (err) {
+              console.warn('[App] Failed to query local portions for agent meal:', err);
+            }
+          }
+          const batchMeal = await resolveAgentMealBatch(payload, {
+            customIngredients: ingredients,
+            customRecipes: recipeFoods,
+            customPortions,
+            existingRecipes: recipes,
+            catalogProvider: RemoteCatalogService.getInstance(),
+            locale,
+          });
+          if (reqId !== mealReviewReqIdRef.current || pendingResolvedMealRef.current) {
+            return;
+          }
+          const targetDate = isValidIsoDate(payload.date)
+            ? payload.date
+            : isValidIsoDate(selectedDate)
+              ? selectedDate
+              : getLocalIsoDate();
+          setPendingResolvedMeal({ batchMeal, targetDate });
+        },
+        onOpenCreateCustomFood: (payload: AgentCreateCustomFoodPayload) => {
+          const draft: any = {
+            id: undefined,
+            kind: 'ingredient',
+            name: payload.name,
+            source: 'ai',
+            lang: agentLocale,
+            calories_100g: payload.calories_100g,
+            protein_100g: payload.protein_100g,
+            carbs_100g: payload.carbs_100g,
+            fats_100g: payload.fats_100g,
+            ...(payload.portions ? { portions: payload.portions } : {}),
+          };
+          setPendingCustomFoodKey((k) => k + 1);
+          setPendingCustomFood(draft as FoodItem);
+        },
+        onOpenWeightConfirm: (payload) => setPendingAgentWeight(payload),
+      }),
+    [selectedDate, db, ingredients, recipeFoods, recipes, locale, agentLocale],
+  );
+
+  const handleConfirmAgentWeight = async (payload: AgentLogWeightPayload) => {
+    const targetDate = isValidIsoDate(payload.date)
+      ? payload.date
+      : isValidIsoDate(selectedDate)
+        ? selectedDate
+        : getLocalIsoDate();
+    await logWeight(
+      targetDate,
+      payload.weightKg,
+      typeof payload.note === 'string' ? payload.note.slice(0, 250) : undefined,
+    );
+  };
+
+  const appUrl =
+    (import.meta.env.VITE_APP_URL as string | undefined)?.trim() || 'https://app.quomida.qozara.org';
+  const iosShortcutUrl =
+    (import.meta.env.VITE_QUOMIDA_IOS_SHORTCUT_URL as string | undefined)?.trim() || undefined;
+  const agentModalLabels = (t as any).agentBridge;
 
   const [targetMealType, setTargetMealType] = useState<MealType>('meal_lunch');
   const [isAddFoodModalOpen, setIsAddFoodModalOpen] = useState(false);
@@ -187,8 +309,20 @@ export const DashboardContent: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 pb-28">
-      {/* Sticky Header Navigation */}
+    <AgentBridgeProvider
+      appId="quomida"
+      appName="Quomida"
+      appUrl={appUrl}
+      isReady={Boolean(db)}
+      iosShortcutUrl={iosShortcutUrl}
+      actions={agentActions}
+      promptOptions={QUOMIDA_PROMPT_OPTIONS}
+      enableDiagnostics={true}
+      labels={AGENT_BRIDGE_LOCALES[agentLocale]}
+    >
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 pb-28">
+        <AgentIngressBanner />
+        {/* Sticky Header Navigation */}
       {activeTab === 'diary' ? (
         <DashboardDateBar />
       ) : (
@@ -326,7 +460,38 @@ export const DashboardContent: React.FC = () => {
         onClose={() => setIsStorageSettingsOpen(false)}
       />
       <SchemaRemediationModal />
+      <BatchAiMealReviewModal
+        isOpen={Boolean(pendingResolvedMeal)}
+        batchMeal={pendingResolvedMeal?.batchMeal ?? null}
+        targetDate={pendingResolvedMeal?.targetDate}
+        onClose={() => setPendingResolvedMeal(null)}
+      />
+      {pendingCustomFood && (
+        <IngredientBuilder
+          key={pendingCustomFoodKey}
+          initialIngredient={pendingCustomFood}
+          mode="catalog"
+          onClose={() => setPendingCustomFood(null)}
+          onSave={async (ing, portions) => {
+            await addCustomIngredient(
+              {
+                ...ing,
+                lang: ing.lang || agentLocale,
+              },
+              portions,
+            );
+            setPendingCustomFood(null);
+          }}
+        />
+      )}
+      <AgentWeightConfirmModal
+        payload={pendingAgentWeight}
+        onClose={() => setPendingAgentWeight(null)}
+        onConfirm={handleConfirmAgentWeight}
+        labels={agentModalLabels}
+      />
     </div>
+    </AgentBridgeProvider>
   );
 };
 
@@ -334,15 +499,17 @@ export const App: React.FC = () => {
   const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID || 'dummy_client_id';
 
   return (
-    <GoogleOAuthProvider clientId={googleClientId}>
-      <GoogleAuthSessionProvider>
-        <AppProvider>
-          <DialogProvider>
-            <DashboardContent />
-          </DialogProvider>
-        </AppProvider>
-      </GoogleAuthSessionProvider>
-    </GoogleOAuthProvider>
+    <PwaErrorBoundary>
+      <GoogleOAuthProvider clientId={googleClientId}>
+        <GoogleAuthSessionProvider>
+          <AppProvider>
+            <DialogProvider>
+              <DashboardContent />
+            </DialogProvider>
+          </AppProvider>
+        </GoogleAuthSessionProvider>
+      </GoogleOAuthProvider>
+    </PwaErrorBoundary>
   );
 };
 

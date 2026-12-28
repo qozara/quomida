@@ -24,6 +24,7 @@ import {
 import { dictionaries } from '@quomida/i18n-locales';
 import { AiMealError, classifyAiError } from '@quomida/ai-services';
 import { useMealAiService } from '../hooks/useMealAiService.js';
+import { getLocalIsoDate, isValidIsoDate } from '../agent/quomidaAgentActions.js';
 import {
   Sparkles,
   X,
@@ -50,6 +51,7 @@ interface BatchAiMealReviewModalProps {
   onSavedToCatalog?: (recipe?: Recipe) => void;
   decomposer?: IRecipeDecomposer;
   mode?: 'diary' | 'catalog';
+  targetDate?: string;
 }
 
 const mealIcons: Record<MealType, React.ReactNode> = {
@@ -67,10 +69,30 @@ export const BatchAiMealReviewModal: React.FC<BatchAiMealReviewModalProps> = ({
   onLoggedSuccess,
   onSavedToCatalog,
   decomposer: propsDecomposer,
-  mode = 'diary'
+  mode = 'diary',
+  targetDate
 }) => {
-  const { logBatchFoodItems, addRecipe, ingredients, recipes = [], recipeFoods = [], db, t: userT, locale, userSettings } = useApp();
+  const {
+    logBatchFoodItems,
+    addRecipe,
+    ingredients,
+    recipes = [],
+    recipeFoods = [],
+    db,
+    t: userT,
+    locale,
+    userSettings,
+    selectedDate,
+  } = useApp();
   const t = userT || dictionaries.en;
+  const todayIso = getLocalIsoDate();
+  const resolveEffectiveDate = (candidate?: string): string =>
+    candidate && isValidIsoDate(candidate)
+      ? candidate
+      : selectedDate && isValidIsoDate(selectedDate)
+        ? selectedDate
+        : todayIso;
+  const [effectiveDate, setEffectiveDate] = useState<string>(() => resolveEffectiveDate(targetDate));
 
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean' ? navigator.onLine : true
@@ -208,10 +230,11 @@ export const BatchAiMealReviewModal: React.FC<BatchAiMealReviewModalProps> = ({
       }
       setIsAiDecomposedBanner(Boolean(batchMeal.isAiDecomposed));
       setSourceDishTitle(batchMeal.sourceDishName);
+      setEffectiveDate(resolveEffectiveDate(targetDate));
       setDecomposeError(null);
       setIsDecomposingMeal(false);
     }
-  }, [batchMeal]);
+  }, [batchMeal, targetDate, selectedDate]);
 
   const handleForceDecomposeMeal = async () => {
     if (!activeDecomposer || isDecomposingMeal) return;
@@ -571,7 +594,8 @@ export const BatchAiMealReviewModal: React.FC<BatchAiMealReviewModalProps> = ({
               mealType
             }
           ],
-          mealType
+          mealType,
+          effectiveDate
         );
       } else {
         // Case B: Batch / Single / Multi-meal logging
@@ -583,7 +607,7 @@ export const BatchAiMealReviewModal: React.FC<BatchAiMealReviewModalProps> = ({
           mealType: (it as any).mealType || mealType
         }));
 
-        await logBatchFoodItems(itemsToLog, mealType);
+        await logBatchFoodItems(itemsToLog, mealType, effectiveDate);
       }
 
       setIsSubmitting(false);
@@ -673,6 +697,47 @@ export const BatchAiMealReviewModal: React.FC<BatchAiMealReviewModalProps> = ({
         {decomposeError && (
           <div className="shrink-0 p-3 bg-rose-950/40 border border-rose-500/40 rounded-2xl text-xs text-rose-300 animate-in fade-in duration-150" aria-live="polite">
             <span>{decomposeError}</span>
+          </div>
+        )}
+
+        {/* Visible Target Date Selector (shown when logging to an explicit targetDate, e.g. from external agent) */}
+        {mode !== 'catalog' && targetDate && (
+          <div className="shrink-0 space-y-1.5">
+            <label
+              htmlFor="batch-review-date-input"
+              className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider block"
+            >
+              {locale === 'es' ? 'Fecha' : 'Log Date'}
+            </label>
+            <input
+              id="batch-review-date-input"
+              data-testid="batch-review-date-input"
+              type="date"
+              value={effectiveDate}
+              onChange={(e) => {
+                if (isValidIsoDate(e.target.value)) {
+                  setEffectiveDate(e.target.value);
+                }
+              }}
+              className="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
+            />
+            {(effectiveDate !== selectedDate || effectiveDate < todayIso) && (
+              <div
+                data-testid="batch-review-date-warning"
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs"
+              >
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {effectiveDate < todayIso
+                    ? locale === 'es'
+                      ? `Se registrará en una fecha pasada (${effectiveDate}).`
+                      : `This meal will be logged to a past date (${effectiveDate}).`
+                    : locale === 'es'
+                      ? `Difiere de la fecha visible (${selectedDate}).`
+                      : `Differs from the currently viewed date (${selectedDate}).`}
+                </span>
+              </div>
+            )}
           </div>
         )}
 

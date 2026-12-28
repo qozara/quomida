@@ -1,11 +1,125 @@
-import { defineConfig, loadEnv } from 'vite';
+import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
-import { qozaraPwaVersionPlugin, PWA_VERSION_GLOB_IGNORES } from '@qozara/pwa-vite';
-import sri from 'vite-plugin-sri';
+import {
+  qozaraPwaVersionPlugin,
+  PWA_VERSION_GLOB_IGNORES,
+  createAgentManifestFields,
+} from '@qozara/pwa-kit/vite';
+import { createHash } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
 import path from 'path';
 import fs from 'fs';
+
+const SRI_ATTR_REGEX = {
+  src: /(?<![\w-])src=(["'])([^"']+)\1/i,
+  href: /(?<![\w-])href=(["'])([^"']+)\1/i,
+} as const;
+
+export function injectSriIntoHtml(
+  html: string,
+  base: string,
+  readAsset: (resourcePath: string) => Buffer | string | Uint8Array | undefined
+): string {
+  const injectIntegrity = (tag: string, attr: 'src' | 'href'): string => {
+    const match = tag.match(SRI_ATTR_REGEX[attr]);
+    if (!match) return tag;
+
+    const rawUrl = match[2];
+    if (/^(?:https?:)?\/\//i.test(rawUrl) || rawUrl.startsWith('data:')) {
+      return tag;
+    }
+
+    const cleanUrl = rawUrl.split(/[?#]/, 1)[0];
+    let resourcePath = cleanUrl;
+    if (base && base !== './' && resourcePath.startsWith(base)) {
+      resourcePath = resourcePath.slice(base.length);
+    }
+    resourcePath = resourcePath.replace(/^\.?\//, '');
+
+    const source = readAsset(resourcePath);
+    if (source === undefined) return tag;
+
+    const integrity = `sha384-${createHash('sha384').update(source).digest('base64')}`;
+
+    const additions: string[] = [];
+    if (!/(?<![\w-])integrity=/i.test(tag)) {
+      additions.push(`integrity="${integrity}"`);
+    }
+    if (!/(?<![\w-])crossorigin\b/i.test(tag)) {
+      additions.push('crossorigin="anonymous"');
+    }
+    if (additions.length === 0) return tag;
+
+    return tag.replace(/\s*(\/?>)$/, ` ${additions.join(' ')}$1`);
+  };
+
+  return html.replace(
+    /<!--[\s\S]*?-->|<script\b[^>]*>|<link\b[^>]*>/gi,
+    (token) => {
+      if (token.startsWith('<!--')) return token;
+      if (/^<script\b/i.test(token)) {
+        return injectIntegrity(token, 'src');
+      }
+      if (/(?<![\w-])rel=(["'])(?:stylesheet|modulepreload)\1/i.test(token)) {
+        return injectIntegrity(token, 'href');
+      }
+      return token;
+    }
+  );
+}
+
+export function sriPlugin(): Plugin {
+  let base = '/';
+
+  return {
+    name: 'qozara-sri',
+    apply: 'build',
+    enforce: 'post',
+    configResolved(resolvedConfig) {
+      base = resolvedConfig.base;
+    },
+    writeBundle(_options, bundle) {
+      const targetDir = path.resolve(__dirname, 'dist');
+      const baseUrl = pathToFileURL(`${targetDir}${path.sep}`);
+      const readBundledFile = (relPath: string): Buffer | undefined => {
+        if (
+          !Object.hasOwn(bundle, relPath) ||
+          relPath.includes('..') ||
+          relPath.includes('\\') ||
+          path.isAbsolute(relPath)
+        ) {
+          return undefined;
+        }
+        const fileUrl = new URL(relPath, baseUrl);
+        if (!fileUrl.href.startsWith(baseUrl.href) || !fs.existsSync(fileUrl)) {
+          return undefined;
+        }
+        return fs.readFileSync(fileUrl);
+      };
+
+      for (const fileName of Object.keys(bundle)) {
+        if (!fileName.endsWith('.html')) continue;
+        const item = bundle[fileName];
+        if (!item || item.type !== 'asset') continue;
+
+        const htmlBuf = readBundledFile(fileName);
+        if (!htmlBuf) continue;
+
+        const html = htmlBuf.toString('utf8');
+        const updated = injectSriIntoHtml(html, base, readBundledFile);
+
+        if (updated !== html) {
+          const htmlUrl = new URL(fileName, baseUrl);
+          if (htmlUrl.href.startsWith(baseUrl.href)) {
+            fs.writeFileSync(htmlUrl, updated, 'utf8');
+          }
+        }
+      }
+    },
+  };
+}
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
@@ -109,7 +223,7 @@ export default defineConfig(({ mode }) => {
       },
       react(),
       tailwindcss(),
-      sri(),
+      sriPlugin(),
       qozaraPwaVersionPlugin({ defineKey: '__APP_VERSION__' }),
     VitePWA({
       registerType: 'prompt',
@@ -146,7 +260,8 @@ export default defineConfig(({ mode }) => {
             type: 'image/png',
             purpose: 'maskable'
           }
-        ]
+        ],
+        ...createAgentManifestFields(),
       },
       workbox: {
         cleanupOutdatedCaches: true,
