@@ -200,6 +200,7 @@ export async function resolveAgentMealBatch(
 export const QUOMIDA_PROMPT_OPTIONS: AgentPromptOptions = {
   domainRules: [
     'For "log_meal", NEVER estimate or output calories, protein, carbs, or fat. Quomida resolves exact nutrition strictly from its local verified food catalog.',
+    'Split compound meals (e.g. "salchichas con puré") into separate entries in "items"—one entry per food or side dish.',
     'For each item in "log_meal", output a clean singular/base "foodQuery" (in the user language), realistic "quantity" and "unit" (e.g. "g", "ml", "unit", "cup", "slice", "portion"), and an optional unaccented/English "searchAlias" when helpful for matching USDA/regional catalogs.',
     'Use "create_custom_food" ONLY when the user explicitly asks to create/add a new food to their Quomida catalog (for example, from a nutrition facts label photo). Always supply per-100g nutrition values.',
     'Optional "mealType" must be one of: meal_breakfast, meal_lunch, meal_dinner, meal_snack.',

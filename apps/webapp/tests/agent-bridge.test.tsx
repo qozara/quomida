@@ -738,5 +738,33 @@ describe('Quomida Catalog-Grounded External Agent Bridge & Unified Shell Integra
         ],
       });
     });
+
+    it('repairs missing opening quote on unit":"g" and normalizes logmeal / mealdinner from local LLM output', async () => {
+      const onOpenMealReview = vi.fn();
+      const actions = buildQuomidaAgentActions({
+        defaultDate: '2026-12-27',
+        onOpenMealReview,
+        onOpenCreateCustomFood: vi.fn(),
+        onOpenWeightConfirm: vi.fn(),
+      });
+
+      const dispatcher = new AgentCommandDispatcher({
+        appId: 'quomida',
+        actions,
+      });
+
+      const raw =
+        'qozara-cmd:v1:{"v":1,"appId":"quomida","cmdId":"a1b2c3d4e5f6","action":"logmeal","payload":{"mealType":"mealdinner","date":"2026-12-27","items":[{"foodQuery":"salchicha","quantity":100,unit":"g"}]}}';
+
+      const result = await dispatcher.dispatchRawInput(raw, 'clipboard');
+      expect(result.status).toBe('executed');
+      expect(result.action).toBe('log_meal');
+      expect(onOpenMealReview).toHaveBeenCalledWith({
+        mealType: 'meal_dinner',
+        date: '2026-12-27',
+        compositeDishName: undefined,
+        items: [{ foodQuery: 'salchicha', searchAlias: undefined, quantity: 100, unit: 'g' }],
+      });
+    });
   });
 });
