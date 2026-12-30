@@ -36,6 +36,7 @@ This document contains operational guidelines, architectural constraints, and st
 7. **GitFlow Branching & PR Protection Policy**:
    - `main` is a PROTECTED production branch. Direct commits or direct pushes to `main` are STRICTLY FORBIDDEN.
    - All changes, features, and bug fixes MUST be implemented on dedicated branches (e.g. `feature/<name>`, `fix/<name>`).
+   - **Staging Pointer Invariant:** `staging` is an ephemeral Vercel `preview.*` pointer—push PR commits for UAT via `git push --force-with-lease origin HEAD:refs/heads/staging` (never commit directly to or open PRs against `staging`), and let `.github/workflows/sync-staging.yml` unconditionally reset `origin/staging` to `origin/main` on every merge to `main`.
    - Push feature branches to GitHub and allow the maintainer to review and merge PRs on the GitHub website.
 
 8. **Ephemeral Implementation Plans (`implementation_plan.md`)**:
