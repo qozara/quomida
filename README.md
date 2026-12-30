@@ -169,3 +169,13 @@ Quomida uses the Unified Single-SQLite Local-First Architecture (ADR 0018):
 - **System Data (Built-in & Full Offline Catalog):** On first run, Quomida seeds `catalog.sqlite` in the browser's Origin Private File System (OPFS) from the built-in compact `/system.sqlite` (240 KB, 965 items). When expanding to the complete 1.1M+ food database, `downloadWorker.ts` streams `catalog.sqlite.gz` directly into OPFS using atomic staging and SQLite header validation, querying locally with sub-millisecond FTS5 trigram fuzzy matching.
 - **User Data (Custom Ingredients & Logs):** Stored in IndexedDB via RxDB for instant local reactivity and transparent BYOS synchronization with user-owned Google Drive & Sheets.
 
+
+---
+
+## Infrastructure & Deployment
+
+Infrastructure for this project (Vercel project, custom domains, environment variable schema, and Cloudflare DNS) is managed declaratively in [`qozara/infra`](https://github.com/qozara/infra) under `stacks/quomida/` (powered by `modules/qozara-app`).
+
+- **Domains:** `app.quomida.qozara.org` (preview: `preview.app.quomida.qozara.org`).
+- **Env var values:** OpenTofu tracks variable names and targets only; set or rotate secret values via `vercel env add`.
+- **Preview & production flow:** Push an open PR branch to `staging` (`git push --force-with-lease origin HEAD:refs/heads/staging`) to test on `preview.*`, merge to `main` after CI passes for production deployment, and use `vercel rollback` if a release needs to be reverted.
