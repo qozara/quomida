@@ -148,3 +148,12 @@ npm run build
 | Macro Progress Rings | `apps/webapp/src/components/MacroRings.tsx` |
 | Persistence & Migrations Guide | `docs/persistence-and-migrations.md` |
 
+
+---
+
+## Infrastructure & Deployment (`qozara/infra`)
+
+- **Zero ClickOps:** Do not manually edit Cloudflare DNS/R2/TLS or Vercel project/domain/env schemas in web dashboards. Manage all infra declaratively via PR in `qozara/infra/stacks/quomida/` (using `modules/qozara-app`). Also owns Quomida's R2 buckets and CORS policies (`stacks/quomida/r2.tf`).
+- **Domains:** `app.quomida.qozara.org` (preview: `preview.app.quomida.qozara.org`).
+- **Secrets & Env Values:** OpenTofu manages env var **names and targets only** (`lifecycle { ignore_changes = [value] }`). Set or rotate actual secret values with `vercel env add` or the Vercel dashboard—never commit them.
+- **Release & Rollback:** Push PR commits to `staging` (`git push --force-with-lease origin HEAD:refs/heads/staging`) to smoke-test `preview.*`, pass `verify-gates.sh` + CI before merging to `main` (production deploy), and keep `vercel rollback` ready for instant rollback.
